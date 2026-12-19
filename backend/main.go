@@ -1,4 +1,3 @@
-
 package main
 
 import (
@@ -32,12 +31,14 @@ func main() {
 
 	// Services API
 	router.GET("/api/services", handlers.GetServices)
+	router.GET("/api/salon/status", handlers.GetSalonStatus)
+	router.PATCH("/api/salon/status", handlers.UpdateSalonStatus)
 
 	// Queue API
 	router.GET("/api/queue", handlers.GetQueue)
 	router.POST("/api/queue/join", handlers.JoinQueue)
 	router.PATCH("/api/queue/:token/start", handlers.StartService)
-router.PATCH("/api/queue/:token/complete", handlers.CompleteService)
+	router.PATCH("/api/queue/:token/complete", handlers.CompleteService)
 
 	if err := router.Run("127.0.0.1:8080"); err != nil {
 		log.Fatal(err)

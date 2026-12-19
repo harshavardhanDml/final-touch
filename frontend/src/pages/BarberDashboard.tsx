@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from 'react'
 import {
   Scissors,
@@ -25,11 +24,16 @@ import {
 
 import type { QueueResponse } from '../api/queue'
 
-type SalonStatus = 'Open' | 'On Break' | 'Closed'
+import {
+  getSalonStatus,
+  updateSalonStatus,
+} from '../api/salon'
+
+import type { SalonStatus } from '../api/salon'
 
 function BarberDashboard() {
   const [salonStatus, setSalonStatus] =
-    useState<SalonStatus>('Open')
+    useState<SalonStatus | null>(null)
 
   const [queueData, setQueueData] =
     useState<QueueResponse | null>(null)
@@ -47,15 +51,20 @@ function BarberDashboard() {
   const requestVersion = useRef(0)
   const actionLock = useRef(false)
 
+  // Retrieve queue and salon status from backend
   async function refreshQueue() {
     const version = ++requestVersion.current
 
     try {
-      const data = await getQueue()
+      const [data, status] = await Promise.all([
+        getQueue(),
+        getSalonStatus(),
+      ])
 
       if (version !== requestVersion.current) return
 
       setQueueData(data)
+      setSalonStatus(status)
       setError('')
     } catch (err) {
       if (version !== requestVersion.current) return
@@ -63,7 +72,7 @@ function BarberDashboard() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to load queue'
+          : 'Unable to load queue or salon status'
       )
     } finally {
       if (version === requestVersion.current) {
@@ -72,50 +81,54 @@ function BarberDashboard() {
     }
   }
 
-  
-useEffect(() => {
-  let active = true
-  const versionRef = requestVersion
+  // Automatically refresh data every 5 seconds
+  useEffect(() => {
+    let active = true
+    const versionRef = requestVersion
 
-  async function loadServices() {
-    try {
-      const data = await getServices()
+    async function loadServices() {
+      try {
+        const data = await getServices()
 
-      if (!active) return
+        if (!active) return
 
-      setServices(data)
+        setServices(data)
 
-      if (data.length > 0) {
-        setSelectedService(data[0].id)
+        if (data.length > 0) {
+          setSelectedService(data[0].id)
+        }
+      } catch (err) {
+        if (!active) return
+
+        setServiceError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load services'
+        )
       }
-    } catch (err) {
-      if (!active) return
-
-      setServiceError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load services'
-      )
     }
-  }
 
-  void loadServices()
+    void loadServices()
 
-  const initialRequest = window.setTimeout(() => {
-    void refreshQueue()
-  }, 0)
+    const initialRequest = window.setTimeout(() => {
+      if (!actionLock.current) {
+        void refreshQueue()
+      }
+    }, 0)
 
-  const interval = window.setInterval(() => {
-    void refreshQueue()
-  }, 5000)
+    const interval = window.setInterval(() => {
+      if (!actionLock.current) {
+        void refreshQueue()
+      }
+    }, 5000)
 
-  return () => {
-    active = false
-    window.clearTimeout(initialRequest)
-    window.clearInterval(interval)
-    versionRef.current++
-  }
-}, [])
+    return () => {
+      active = false
+      window.clearTimeout(initialRequest)
+      window.clearInterval(interval)
+      versionRef.current++
+    }
+  }, [])
 
   const allCustomers = queueData?.queue ?? []
 
@@ -149,12 +162,15 @@ useEffect(() => {
     return `#${String(token).padStart(2, '0')}`
   }
 
+  // Execute backend actions safely
   async function runAction(
-    action: () => Promise<{ message: string }>
+    action: () => Promise<{ message?: string }>
   ) {
     if (actionLock.current || error || !queueData) return
 
     actionLock.current = true
+    requestVersion.current++
+
     setBusy(true)
     setActionError('')
     setMessage('')
@@ -162,7 +178,9 @@ useEffect(() => {
     try {
       const response = await action()
 
-      setMessage(response.message)
+      setMessage(
+        response.message ?? 'Updated successfully'
+      )
 
       await refreshQueue()
     } catch (err) {
@@ -179,12 +197,26 @@ useEffect(() => {
     }
   }
 
+  // Update salon availability through Go backend
+  async function changeSalonStatus(status: SalonStatus) {
+    if (status === salonStatus) return
+
+    await runAction(() => updateSalonStatus(status))
+  }
+
+  // Add walk-in customer
   async function addWalkIn() {
-    if (salonStatus !== 'Open' || services.length === 0) return
+    if (
+      salonStatus !== 'Open' ||
+      services.length === 0
+    ) {
+      return
+    }
 
     await runAction(() => joinQueue(selectedService))
   }
 
+  // Start customer service
   async function startService(token: number) {
     if (
       currentCustomer ||
@@ -197,6 +229,7 @@ useEffect(() => {
     await runAction(() => startServiceApi(token))
   }
 
+  // Complete customer service
   async function completeService(token: number) {
     if (currentCustomer?.token !== token) return
 
@@ -227,16 +260,22 @@ useEffect(() => {
   ]
 
   const actionsDisabled =
-    busy || loading || Boolean(error) || !queueData
+    busy ||
+    loading ||
+    Boolean(error) ||
+    !queueData ||
+    salonStatus === null
 
   return (
     <div className="min-h-screen bg-brand-dark">
 
       {/* Dashboard header */}
       <header className="border-b border-white/10 bg-brand-surface">
+
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-5">
 
           <div className="flex items-center gap-3">
+
             <Scissors
               size={30}
               className="text-brand-gold"
@@ -254,6 +293,7 @@ useEffect(() => {
                 Barber Dashboard
               </p>
             </div>
+
           </div>
 
           <a
@@ -271,6 +311,7 @@ useEffect(() => {
 
         {/* Welcome heading */}
         <div className="mb-10">
+
           <p className="mb-2 text-xs uppercase tracking-widest text-brand-gold">
             Salon Management
           </p>
@@ -284,6 +325,7 @@ useEffect(() => {
           </p>
 
           <div className="mt-4 flex items-center gap-2 text-sm">
+
             <span
               className={`h-2.5 w-2.5 rounded-full ${
                 error
@@ -299,8 +341,9 @@ useEffect(() => {
                 ? 'Backend disconnected'
                 : loading
                   ? 'Connecting to backend...'
-                  : 'Connected to live queue'}
+                  : 'Connected to live queue and salon status'}
             </span>
+
           </div>
         </div>
 
@@ -311,11 +354,13 @@ useEffect(() => {
             className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-red-400"
           >
             <AlertCircle size={20} />
+
             <span className="flex-1">{error}</span>
 
             <button
               type="button"
               onClick={() => void refreshQueue()}
+              disabled={busy}
               className="rounded-lg border border-red-400 px-4 py-2"
             >
               Retry
@@ -323,7 +368,7 @@ useEffect(() => {
           </div>
         )}
 
-        {/* Action feedback */}
+        {/* Action error */}
         {actionError && (
           <div
             role="alert"
@@ -333,6 +378,7 @@ useEffect(() => {
           </div>
         )}
 
+        {/* Success message */}
         {message && (
           <div
             role="status"
@@ -343,7 +389,7 @@ useEffect(() => {
           </div>
         )}
 
-        {/* Statistics */}
+        {/* Dashboard statistics */}
         <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
 
           {stats.map((stat) => {
@@ -354,6 +400,7 @@ useEffect(() => {
                 key={stat.label}
                 className="rounded-xl border border-white/10 bg-brand-surface p-5"
               >
+
                 <Icon
                   size={26}
                   className="mb-4 text-brand-gold"
@@ -366,6 +413,7 @@ useEffect(() => {
                 <p className="mt-2 text-sm text-gray-400">
                   {stat.label}
                 </p>
+
               </div>
             )
           })}
@@ -381,42 +429,49 @@ useEffect(() => {
 
           <div className="flex flex-wrap gap-3">
 
-            {(['Open', 'On Break', 'Closed'] as SalonStatus[]).map(
-              (status) => (
-                <button
-                  key={status}
-                  type="button"
-                  disabled={busy}
-                  aria-pressed={salonStatus === status}
-                  onClick={() => setSalonStatus(status)}
-                  className={`rounded-lg border px-5 py-3 text-sm font-semibold transition ${
-                    salonStatus === status
-                      ? status === 'Open'
-                        ? 'border-green-500 bg-green-500/15 text-green-400'
-                        : status === 'On Break'
-                          ? 'border-yellow-500 bg-yellow-500/15 text-yellow-400'
-                          : 'border-red-500 bg-red-500/15 text-red-400'
-                      : 'border-white/10 text-gray-400 hover:border-brand-gold'
-                  }`}
-                >
-                  {status}
-                </button>
-              )
-            )}
+            {(
+              ['Open', 'On Break', 'Closed'] as SalonStatus[]
+            ).map((status) => (
+              <button
+                key={status}
+                type="button"
+                disabled={actionsDisabled}
+                aria-pressed={salonStatus === status}
+                onClick={() => void changeSalonStatus(status)}
+                className={`rounded-lg border px-5 py-3 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                  salonStatus === status
+                    ? status === 'Open'
+                      ? 'border-green-500 bg-green-500/15 text-green-400'
+                      : status === 'On Break'
+                        ? 'border-yellow-500 bg-yellow-500/15 text-yellow-400'
+                        : 'border-red-500 bg-red-500/15 text-red-400'
+                    : 'border-white/10 text-gray-400 hover:border-brand-gold'
+                }`}
+              >
+                {status}
+              </button>
+            ))}
 
           </div>
 
           <p className="mt-4 text-sm text-gray-400">
-            Current status: {salonStatus}
+            Current status:{' '}
+            {error
+              ? 'Unavailable (connection error)'
+              : salonStatus ?? 'Loading...'}
           </p>
 
-          <p className="mt-2 text-xs text-yellow-400">
-            Availability is currently local to this dashboard.
+          <p className="mt-2 text-sm text-gray-400">
+            {error || salonStatus === null
+              ? 'Unable to confirm availability.'
+              : salonStatus === 'Open'
+                ? 'Accepting new customers.'
+                : 'New customers and service starts are paused. Ongoing services can still be completed.'}
           </p>
 
         </div>
 
-        {/* Walk-in customer */}
+        {/* Walk-in customers */}
         <div className="mb-8 rounded-2xl border border-white/10 bg-brand-surface p-6">
 
           <h3 className="mb-5 flex items-center gap-3 text-xl font-semibold">
@@ -441,6 +496,7 @@ useEffect(() => {
               }
               className="flex-1 rounded-lg border border-white/10 bg-brand-dark px-4 py-3 outline-none focus:border-brand-gold"
             >
+
               {services.length === 0 && (
                 <option value={selectedService}>
                   No services available
@@ -455,6 +511,7 @@ useEffect(() => {
                   {service.name} — ₹{service.price}
                 </option>
               ))}
+
             </select>
 
             <button
@@ -490,8 +547,11 @@ useEffect(() => {
 
           {busy && (
             <div className="mb-4 flex items-center gap-2 text-sm text-brand-gold">
-              <Loader2 size={18} className="animate-spin" />
-              Updating queue...
+              <Loader2
+                size={18}
+                className="animate-spin"
+              />
+              Updating salon...
             </div>
           )}
 
@@ -516,6 +576,7 @@ useEffect(() => {
                   </span>
 
                   <div>
+
                     <h4 className="font-semibold">
                       {customer.service}
                     </h4>
@@ -533,8 +594,8 @@ useEffect(() => {
                     >
                       {customer.status}
                     </p>
-                  </div>
 
+                  </div>
                 </div>
 
                 {customer.status === 'Serving' ? (
@@ -573,7 +634,7 @@ useEffect(() => {
 
         </div>
 
-        {/* Appointment section */}
+        {/* Appointment bookings */}
         <div className="rounded-2xl border border-white/10 bg-brand-surface p-6">
 
           <h3 className="flex items-center gap-3 text-xl font-semibold">
@@ -593,6 +654,7 @@ useEffect(() => {
         </p>
 
       </main>
+
     </div>
   )
 }

@@ -1,4 +1,3 @@
-
 package store
 
 import (
@@ -10,17 +9,41 @@ import (
 )
 
 type QueueStore struct {
-	mu        sync.Mutex
-	items     []models.QueueItem
-	nextToken int
+	mu          sync.Mutex
+	items       []models.QueueItem
+	nextToken   int
+	salonStatus models.SalonStatus
 }
 
 // Create a new empty queue
 func NewQueueStore() *QueueStore {
 	return &QueueStore{
-		items:     []models.QueueItem{},
-		nextToken: 1,
+		items:       []models.QueueItem{},
+		nextToken:   1,
+		salonStatus: models.StatusOpen,
 	}
+}
+
+// Get current salon status
+func (q *QueueStore) GetSalonStatus() models.SalonStatus {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return q.salonStatus
+}
+
+// Update salon status
+func (q *QueueStore) SetSalonStatus(status models.SalonStatus) error {
+	if !models.IsValidSalonStatus(status) {
+		return errors.New("invalid salon status")
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.salonStatus = status
+
+	return nil
 }
 
 // Return all queue items
@@ -35,9 +58,14 @@ func (q *QueueStore) GetQueue() []models.QueueItem {
 }
 
 // Add a customer to the queue
-func (q *QueueStore) JoinQueue(service models.Service) models.QueueItem {
+func (q *QueueStore) JoinQueue(service models.Service) (models.QueueItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.salonStatus != models.StatusOpen {
+		return models.QueueItem{},
+			errors.New("salon is currently " + string(q.salonStatus))
+	}
 
 	item := models.QueueItem{
 		Token:     q.nextToken,
@@ -52,13 +80,19 @@ func (q *QueueStore) JoinQueue(service models.Service) models.QueueItem {
 	q.items = append(q.items, item)
 	q.nextToken++
 
-	return item
+	return item, nil
 }
 
 // Start serving a customer
 func (q *QueueStore) StartService(token int) (models.QueueItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+
+	if q.salonStatus != models.StatusOpen {
+		return models.QueueItem{},
+			errors.New("cannot start service: salon is currently " +
+				string(q.salonStatus))
+	}
 
 	for _, item := range q.items {
 		if item.Status == models.StatusServing {
@@ -103,4 +137,3 @@ func (q *QueueStore) CompleteService(token int) (models.QueueItem, error) {
 	return models.QueueItem{},
 		errors.New("customer token not found")
 }
-
