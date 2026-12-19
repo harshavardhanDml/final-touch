@@ -248,12 +248,12 @@ function BarberDashboard() {
       icon: Clock,
     },
     {
-      label: 'Completed Services',
+      label: 'Total Completed Services',
       value: queueData ? completed : '—',
       icon: CheckCircle,
     },
     {
-      label: 'Session Revenue',
+      label: 'Total Service Value',
       value: queueData ? `₹${revenue}` : '—',
       icon: Wallet,
     },

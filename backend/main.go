@@ -5,10 +5,22 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/harshavardhanDml/final-touch/backend/database"
 	"github.com/harshavardhanDml/final-touch/backend/handlers"
 )
 
 func main() {
+	// Connect to PostgreSQL
+	pool, err := database.Connect()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	defer pool.Close()
+
+	log.Println("PostgreSQL connected successfully")
+	handlers.InitServiceStore(pool)
+	handlers.InitQueueStore(pool)
 	router := gin.Default()
 
 	if err := router.SetTrustedProxies(nil); err != nil {

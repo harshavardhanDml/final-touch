@@ -1,24 +1,89 @@
 package store
 
-import "github.com/harshavardhanDml/final-touch/backend/models"
+import (
+	"context"
+	"errors"
+	"time"
 
-func GetAllServices() []models.Service {
-	return []models.Service{
-		{ID: 1, Name: "Classic Haircut", Price: 100, Duration: 20},
-		{ID: 2, Name: "Beard Trimming", Price: 60, Duration: 15},
-		{ID: 3, Name: "Hair Styling", Price: 150, Duration: 25},
-		{ID: 4, Name: "Haircut + Beard", Price: 150, Duration: 35},
-		{ID: 5, Name: "Hair Coloring", Price: 300, Duration: 45},
-		{ID: 6, Name: "Facial & Cleanup", Price: 250, Duration: 30},
-	}
+	"github.com/harshavardhanDml/final-touch/backend/models"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type ServiceStore struct {
+	pool *pgxpool.Pool
 }
 
-func GetServiceByID(id int) (models.Service, bool) {
-	for _, service := range GetAllServices() {
-		if service.ID == id {
-			return service, true
+func NewServiceStore(pool *pgxpool.Pool) *ServiceStore {
+	return &ServiceStore{pool: pool}
+}
+
+// Retrieve all services from PostgreSQL
+func (s *ServiceStore) GetAllServices(
+	ctx context.Context,
+) ([]models.Service, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name, price, duration
+		FROM services
+		ORDER BY id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	services := make([]models.Service, 0)
+
+	for rows.Next() {
+		var service models.Service
+
+		err := rows.Scan(
+			&service.ID,
+			&service.Name,
+			&service.Price,
+			&service.Duration,
+		)
+		if err != nil {
+			return nil, err
 		}
+
+		services = append(services, service)
 	}
 
-	return models.Service{}, false
+	return services, rows.Err()
+}
+
+// Find a service by its ID
+func (s *ServiceStore) GetServiceByID(
+	ctx context.Context,
+	id int,
+) (models.Service, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var service models.Service
+
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, name, price, duration
+		FROM services
+		WHERE id = $1
+	`, id).Scan(
+		&service.ID,
+		&service.Name,
+		&service.Price,
+		&service.Duration,
+	)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return models.Service{}, false, nil
+	}
+
+	if err != nil {
+		return models.Service{}, false, err
+	}
+
+	return service, true, nil
 }

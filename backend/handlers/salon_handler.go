@@ -11,15 +11,24 @@ type UpdateSalonStatusRequest struct {
 	Status models.SalonStatus `json:"status" binding:"required"`
 }
 
-// Get current salon status
+// Retrieve salon availability
 func GetSalonStatus(c *gin.Context) {
+	status, err := queueStore.GetSalonStatus(
+		c.Request.Context(),
+	)
+
+	if err != nil {
+		writeQueueError(c, err)
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"status":  queueStore.GetSalonStatus(),
+		"status":  status,
 	})
 }
 
-// Update salon status
+// Update salon availability
 func UpdateSalonStatus(c *gin.Context) {
 	var request UpdateSalonStatusRequest
 
@@ -31,11 +40,21 @@ func UpdateSalonStatus(c *gin.Context) {
 		return
 	}
 
-	if err := queueStore.SetSalonStatus(request.Status); err != nil {
+	if !models.IsValidSalonStatus(request.Status) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": "invalid salon status",
 		})
+		return
+	}
+
+	err := queueStore.SetSalonStatus(
+		c.Request.Context(),
+		request.Status,
+	)
+
+	if err != nil {
+		writeQueueError(c, err)
 		return
 	}
 
