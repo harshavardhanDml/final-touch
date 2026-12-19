@@ -14,6 +14,7 @@ import {
 import {
   getQueue,
   joinQueue as joinQueueApi,
+  cancelQueue as cancelQueueApi,
 } from '../api/queue'
 
 import type { QueueResponse } from '../api/queue'
@@ -51,6 +52,12 @@ function LiveQueue() {
 
   const [loading, setLoading] = useState(true)
   const [joining, setJoining] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+
+const [cancellationKey, setCancellationKey] =
+  useState<string | null>(null)
+
+const [cancelMessage, setCancelMessage] = useState('')
   const [error, setError] = useState('')
   const [joinError, setJoinError] = useState('')
 
@@ -123,13 +130,16 @@ function LiveQueue() {
         ) {
           setJoinedToken(savedCustomer.token)
           setSelectedServiceId(savedCustomer.serviceId)
+          setCancellationKey(savedToken.cancellationKey ?? null)
         } else if (
           savedCustomer?.status === 'Completed'
         ) {
           clearQueueToken()
+          setCancellationKey(null)
           setJoinedToken(savedCustomer.token)
         } else {
           clearQueueToken()
+          setCancellationKey(null)
           setJoinedToken(null)
           setSelectedServiceId(null)
         }
@@ -227,11 +237,15 @@ function LiveQueue() {
 
       setJoinedToken(response.item.token)
             // Save customer token in browser storage
-      saveQueueToken({
-        token: response.item.token,
-        serviceId: response.item.serviceId,
-        joinedAt: response.item.joinedAt,
-      })
+      setCancellationKey(response.cancellationKey)
+setCancelMessage('')
+
+saveQueueToken({
+  token: response.item.token,
+  serviceId: response.item.serviceId,
+  joinedAt: response.item.joinedAt,
+  cancellationKey: response.cancellationKey,
+})
 
       await refreshQueue()
     } catch (err) {
@@ -245,6 +259,59 @@ function LiveQueue() {
     } finally {
       joinLock.current = false
       setJoining(false)
+    }
+  }
+    async function handleCancelQueue() {
+    if (
+      joinLock.current ||
+      cancelling ||
+      joining ||
+      loading ||
+      !!error ||
+      joinedToken === null ||
+      !cancellationKey ||
+      joinedCustomer?.status !== 'Waiting'
+    ) {
+      return
+    }
+
+    const confirmed = window.confirm(
+      'Are you sure you want to cancel your queue registration?'
+    )
+
+    if (!confirmed) return
+
+    joinLock.current = true
+    requestVersion.current++
+
+    setCancelling(true)
+    setJoinError('')
+    setCancelMessage('')
+
+    try {
+      await cancelQueueApi(joinedToken, cancellationKey)
+
+      clearQueueToken()
+      setJoinedToken(null)
+      setCancellationKey(null)
+      setSelectedServiceId(null)
+
+      setCancelMessage(
+        'Your queue registration has been cancelled successfully.'
+      )
+
+      await refreshQueue()
+    } catch (err) {
+      setJoinError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to cancel queue registration'
+      )
+
+      await refreshQueue()
+    } finally {
+      joinLock.current = false
+      setCancelling(false)
     }
   }
     // Get selected service details
@@ -722,6 +789,7 @@ function LiveQueue() {
               onClick={handleJoinQueue}
               disabled={
   joining ||
+  cancelling ||
   !isSalonOpen ||
   alreadyJoined ||
   servicesLoading ||
@@ -761,6 +829,27 @@ function LiveQueue() {
                           : 'Join the Queue'}
 
             </button>
+            {/* Cancel Queue Button */}
+{joinedCustomer?.status === 'Waiting' && cancellationKey && (
+  <button
+    type="button"
+    onClick={handleCancelQueue}
+    disabled={cancelling || joining || loading || !!error}
+    className="mt-4 w-full rounded-xl border border-red-500/40 bg-red-500/10 px-6 py-4 font-semibold text-red-400 transition hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+  >
+    {cancelling ? 'Cancelling...' : 'Cancel My Token'}
+  </button>
+)}
+
+{/* Cancellation Success Message */}
+{cancelMessage && (
+  <p
+    role="status"
+    className="mt-4 text-center text-sm text-green-400"
+  >
+    {cancelMessage}
+  </p>
+)}
 
             {/* Join error */}
             {joinError && (

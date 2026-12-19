@@ -1,4 +1,3 @@
-
 export interface QueueItem {
   token: number
   serviceId: number
@@ -23,6 +22,15 @@ interface QueueActionResponse {
   item: QueueItem
 }
 
+interface JoinQueueResponse extends QueueActionResponse {
+  cancellationKey: string
+}
+
+interface CancelQueueResponse {
+  success: boolean
+  message: string
+}
+
 async function request<T>(
   url: string,
   options?: RequestInit
@@ -45,8 +53,8 @@ export function getQueue(): Promise<QueueResponse> {
 // Join queue
 export function joinQueue(
   serviceId: number
-): Promise<QueueActionResponse> {
-  return request<QueueActionResponse>('/api/queue/join', {
+): Promise<JoinQueueResponse> {
+  return request<JoinQueueResponse>('/api/queue/join', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -72,5 +80,22 @@ export function completeService(
   return request<QueueActionResponse>(
     `/api/queue/${token}/complete`,
     { method: 'PATCH' }
+  )
+}
+
+// Cancel queue registration
+export function cancelQueue(
+  token: number,
+  cancellationKey: string
+): Promise<CancelQueueResponse> {
+  return request<CancelQueueResponse>(
+    `/api/queue/${token}/cancel`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ cancellationKey }),
+    }
   )
 }
