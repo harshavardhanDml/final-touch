@@ -1,24 +1,74 @@
 package handlers
 
 import (
+	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/harshavardhanDml/final-touch/backend/models"
 	"github.com/harshavardhanDml/final-touch/backend/store"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Shared queue instance
-var queueStore = store.NewQueueStore()
+var queueStore *store.QueueStore
+
+func InitQueueStore(pool *pgxpool.Pool) {
+	queueStore = store.NewQueueStore(pool)
+}
 
 type JoinQueueRequest struct {
 	ServiceID int `json:"serviceId" binding:"required,gt=0"`
 }
 
-// View the current queue
+type CancelQueueRequest struct {
+	CancellationKey string `json:"cancellationKey" binding:"required,len=64"`
+}
+
+// Handle queue errors
+func writeQueueError(c *gin.Context, err error) {
+	var conflict *store.QueueConflictError
+
+	if errors.As(err, &conflict) {
+		c.JSON(http.StatusConflict, gin.H{
+			"success": false,
+			"message": conflict.Error(),
+		})
+		return
+	}
+
+	log.Printf("Queue operation failed: %v", err)
+
+	c.JSON(http.StatusInternalServerError, gin.H{
+		"success": false,
+		"message": "Unable to process queue request",
+	})
+}
+
+// Validate token
+func parseQueueToken(c *gin.Context) (int, bool) {
+	token, err := strconv.Atoi(c.Param("token"))
+
+	if err != nil || token <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "Invalid token number",
+		})
+		return 0, false
+	}
+
+	return token, true
+}
+
+// Retrieve current queue
 func GetQueue(c *gin.Context) {
-	items := queueStore.GetQueue()
+	items, err := queueStore.GetQueue(c.Request.Context())
+
+	if err != nil {
+		writeQueueError(c, err)
+		return
+	}
 
 	waitingCount := 0
 	estimatedWait := 0
@@ -45,7 +95,7 @@ func GetQueue(c *gin.Context) {
 	})
 }
 
-// Join the queue
+// Join queue
 func JoinQueue(c *gin.Context) {
 	var request JoinQueueRequest
 
@@ -57,7 +107,15 @@ func JoinQueue(c *gin.Context) {
 		return
 	}
 
-	service, exists := store.GetServiceByID(request.ServiceID)
+	service, exists, err := serviceStore.GetServiceByID(
+		c.Request.Context(),
+		request.ServiceID,
+	)
+
+	if err != nil {
+		writeQueueError(c, err)
+		return
+	}
 
 	if !exists {
 		c.JSON(http.StatusNotFound, gin.H{
@@ -67,13 +125,13 @@ func JoinQueue(c *gin.Context) {
 		return
 	}
 
-	item, err := queueStore.JoinQueue(service)
+	item, err := queueStore.JoinQueue(
+		c.Request.Context(),
+		service,
+	)
 
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		writeQueueError(c, err)
 		return
 	}
 
@@ -85,25 +143,20 @@ func JoinQueue(c *gin.Context) {
 	})
 }
 
-// Start serving a customer
+// Start service
 func StartService(c *gin.Context) {
-	token, err := strconv.Atoi(c.Param("token"))
-
-	if err != nil || token <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "Invalid token number",
-		})
+	token, valid := parseQueueToken(c)
+	if !valid {
 		return
 	}
 
-	item, err := queueStore.StartService(token)
+	item, err := queueStore.StartService(
+		c.Request.Context(),
+		token,
+	)
 
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		writeQueueError(c, err)
 		return
 	}
 
@@ -114,25 +167,20 @@ func StartService(c *gin.Context) {
 	})
 }
 
-// Complete a customer's service
+// Complete service
 func CompleteService(c *gin.Context) {
-	token, err := strconv.Atoi(c.Param("token"))
-
-	if err != nil || token <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "Invalid token number",
-		})
+	token, valid := parseQueueToken(c)
+	if !valid {
 		return
 	}
 
-	item, err := queueStore.CompleteService(token)
+	item, err := queueStore.CompleteService(
+		c.Request.Context(),
+		token,
+	)
 
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		writeQueueError(c, err)
 		return
 	}
 
@@ -143,18 +191,10 @@ func CompleteService(c *gin.Context) {
 	})
 }
 
-type CancelQueueRequest struct {
-	CancellationKey string `json:"cancellationKey" binding:"required,len=64"`
-}
-
+// Cancel queue registration
 func CancelQueue(c *gin.Context) {
-	token, err := strconv.Atoi(c.Param("token"))
-
-	if err != nil || token <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "Invalid token number",
-		})
+	token, valid := parseQueueToken(c)
+	if !valid {
 		return
 	}
 
@@ -168,16 +208,14 @@ func CancelQueue(c *gin.Context) {
 		return
 	}
 
-	err = queueStore.CancelQueue(
+	err := queueStore.CancelQueue(
+		c.Request.Context(),
 		token,
 		request.CancellationKey,
 	)
 
 	if err != nil {
-		c.JSON(http.StatusConflict, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		writeQueueError(c, err)
 		return
 	}
 

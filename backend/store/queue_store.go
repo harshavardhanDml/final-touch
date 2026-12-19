@@ -1,184 +1,226 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
-	"crypto/subtle"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/harshavardhanDml/final-touch/backend/models"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type QueueStore struct {
-	mu          sync.Mutex
-	items       []models.QueueItem
-	nextToken   int
-	salonStatus models.SalonStatus
+	pool *pgxpool.Pool
 }
 
-// Create a new empty queue
-func NewQueueStore() *QueueStore {
-	return &QueueStore{
-		items:       []models.QueueItem{},
-		nextToken:   1,
-		salonStatus: models.StatusOpen,
+func NewQueueStore(pool *pgxpool.Pool) *QueueStore {
+	return &QueueStore{pool: pool}
+}
+
+type QueueConflictError struct {
+	Message string
+}
+
+func (e *QueueConflictError) Error() string {
+	return e.Message
+}
+
+func conflict(message string) error {
+	return &QueueConflictError{Message: message}
+}
+
+const queueColumns = `
+	token, service_id, service, duration,
+	price, status, joined_at
+`
+
+// Convert a database row into a queue item
+func scanQueueItem(row pgx.Row) (models.QueueItem, error) {
+	var item models.QueueItem
+
+	err := row.Scan(
+		&item.Token,
+		&item.ServiceID,
+		&item.Service,
+		&item.Duration,
+		&item.Price,
+		&item.Status,
+		&item.JoinedAt,
+	)
+
+	return item, err
+}
+
+// Lock the salon state during queue changes
+func (q *QueueStore) beginMutation(
+	ctx context.Context,
+) (pgx.Tx, models.SalonStatus, error) {
+	tx, err := q.pool.Begin(ctx)
+	if err != nil {
+		return nil, "", err
 	}
+
+	var status string
+
+	err = tx.QueryRow(ctx, `
+		SELECT status
+		FROM salon_state
+		WHERE id = 1
+		FOR UPDATE
+	`).Scan(&status)
+
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, "", err
+	}
+
+	return tx, models.SalonStatus(status), nil
 }
 
-// Get current salon status
-func (q *QueueStore) GetSalonStatus() models.SalonStatus {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	return q.salonStatus
+// Hash a private cancellation key
+func hashCancellationKey(key string) string {
+	hash := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(hash[:])
 }
 
-// Update salon status
-func (q *QueueStore) SetSalonStatus(status models.SalonStatus) error {
+// Retrieve salon availability
+func (q *QueueStore) GetSalonStatus(
+	ctx context.Context,
+) (models.SalonStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var status string
+
+	err := q.pool.QueryRow(ctx, `
+		SELECT status
+		FROM salon_state
+		WHERE id = 1
+	`).Scan(&status)
+
+	return models.SalonStatus(status), err
+}
+
+// Update salon availability
+func (q *QueueStore) SetSalonStatus(
+	ctx context.Context,
+	status models.SalonStatus,
+) error {
 	if !models.IsValidSalonStatus(status) {
-		return errors.New("invalid salon status")
+		return conflict("invalid salon status")
 	}
 
-	q.mu.Lock()
-	defer q.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 
-	q.salonStatus = status
+	result, err := q.pool.Exec(ctx, `
+		UPDATE salon_state
+		SET status = $1, updated_at = NOW()
+		WHERE id = 1
+	`, string(status))
+
+	if err != nil {
+		return err
+	}
+
+	if result.RowsAffected() != 1 {
+		return errors.New("salon state not found")
+	}
 
 	return nil
 }
 
-// Return all queue items
-func (q *QueueStore) GetQueue() []models.QueueItem {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+// Retrieve current queue and completed services
+func (q *QueueStore) GetQueue(
+	ctx context.Context,
+) ([]models.QueueItem, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 
-	items := make([]models.QueueItem, len(q.items))
-	copy(items, q.items)
+	rows, err := q.pool.Query(ctx, `
+		SELECT `+queueColumns+`
+		FROM queue_entries
+		WHERE status <> 'Cancelled'
+		ORDER BY token
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 
-	return items
-}
+	items := make([]models.QueueItem, 0)
 
-// Add a customer to the queue
+	for rows.Next() {
+		item, err := scanQueueItem(rows)
+		if err != nil {
+			return nil, err
+		}
 
-func (q *QueueStore) JoinQueue(service models.Service) (models.QueueItem, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	if q.salonStatus != models.StatusOpen {
-		return models.QueueItem{},
-			errors.New("salon is currently " + string(q.salonStatus))
+		items = append(items, item)
 	}
 
-	// Generate a unique cancellation key
+	return items, rows.Err()
+}
+
+// Join the permanent queue
+func (q *QueueStore) JoinQueue(
+	ctx context.Context,
+	service models.Service,
+) (models.QueueItem, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	tx, status, err := q.beginMutation(ctx)
+	if err != nil {
+		return models.QueueItem{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	if status != models.StatusOpen {
+		return models.QueueItem{},
+			conflict("salon is currently " + string(status))
+	}
+
 	var key [32]byte
 
 	if _, err := rand.Read(key[:]); err != nil {
-		return models.QueueItem{},
-			errors.New("unable to generate cancellation key")
+		return models.QueueItem{}, err
 	}
 
-	item := models.QueueItem{
-		Token:           q.nextToken,
-		ServiceID:       service.ID,
-		Service:         service.Name,
-		Duration:        service.Duration,
-		Price:           service.Price,
-		Status:          models.StatusWaiting,
-		JoinedAt:        time.Now(),
-		CancellationKey: hex.EncodeToString(key[:]),
+	cancellationKey := hex.EncodeToString(key[:])
+
+	item, err := scanQueueItem(
+		tx.QueryRow(ctx, `
+			INSERT INTO queue_entries (
+				service_id,
+				service,
+				duration,
+				price,
+				cancellation_key_hash
+			)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING `+queueColumns,
+			service.ID,
+			service.Name,
+			service.Duration,
+			service.Price,
+			hashCancellationKey(cancellationKey),
+		),
+	)
+
+	if err != nil {
+		return models.QueueItem{}, err
 	}
 
-	q.items = append(q.items, item)
-	q.nextToken++
+	if err := tx.Commit(ctx); err != nil {
+		return models.QueueItem{}, err
+	}
+
+	item.CancellationKey = cancellationKey
 
 	return item, nil
-}
-
-// Start serving a customer
-func (q *QueueStore) StartService(token int) (models.QueueItem, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	if q.salonStatus != models.StatusOpen {
-		return models.QueueItem{},
-			errors.New("cannot start service: salon is currently " +
-				string(q.salonStatus))
-	}
-
-	for _, item := range q.items {
-		if item.Status == models.StatusServing {
-			return models.QueueItem{},
-				errors.New("another customer is already being served")
-		}
-	}
-
-	for i := range q.items {
-		if q.items[i].Status == models.StatusWaiting {
-			if q.items[i].Token != token {
-				return models.QueueItem{},
-					errors.New("only the first waiting customer can be served")
-			}
-
-			q.items[i].Status = models.StatusServing
-			return q.items[i], nil
-		}
-	}
-
-	return models.QueueItem{},
-		errors.New("no waiting customer found")
-}
-
-// Complete a customer's service
-func (q *QueueStore) CompleteService(token int) (models.QueueItem, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	for i := range q.items {
-		if q.items[i].Token == token {
-			if q.items[i].Status != models.StatusServing {
-				return models.QueueItem{},
-					errors.New("customer is not currently being served")
-			}
-
-			q.items[i].Status = models.StatusCompleted
-			return q.items[i], nil
-		}
-	}
-
-	return models.QueueItem{},
-		errors.New("customer token not found")
-}
-
-// Cancel a waiting customer's queue registration
-func (q *QueueStore) CancelQueue(token int, key string) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	for i := range q.items {
-		if q.items[i].Token != token {
-			continue
-		}
-
-		// Verify customer cancellation key
-		if key == "" || subtle.ConstantTimeCompare(
-			[]byte(q.items[i].CancellationKey),
-			[]byte(key),
-		) != 1 {
-			return errors.New("invalid cancellation key")
-		}
-
-		// Only waiting customers can cancel
-		if q.items[i].Status != models.StatusWaiting {
-			return errors.New("only waiting customers can cancel")
-		}
-
-		// Remove customer from the queue
-		q.items = append(q.items[:i], q.items[i+1:]...)
-
-		return nil
-	}
-
-	return errors.New("customer token not found")
 }
