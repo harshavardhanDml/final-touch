@@ -23,6 +23,11 @@ import type { SalonStatus } from '../api/salon'
 
 import { getServices } from '../api/services'
 import type { Service } from '../api/services'
+import {
+  saveQueueToken,
+  getSavedQueueToken,
+  clearQueueToken,
+} from '../utils/tokenStorage'
 
 function LiveQueue() {
     const [services, setServices] = useState<Service[]>([])
@@ -83,7 +88,7 @@ function LiveQueue() {
     }
   }, [])
 
-  // Retrieve queue and salon status from backend
+    // Retrieve queue and salon status from backend
   async function refreshQueue() {
     const version = ++requestVersion.current
 
@@ -98,6 +103,37 @@ function LiveQueue() {
       setQueueData(data)
       setSalonStatus(status)
       setError('')
+
+      const savedToken = getSavedQueueToken()
+
+      if (savedToken) {
+        const savedCustomer = data.queue.find(
+          (customer) =>
+            customer.token === savedToken.token &&
+            customer.serviceId === savedToken.serviceId &&
+            customer.joinedAt === savedToken.joinedAt
+        )
+
+        if (
+          savedCustomer &&
+          (
+            savedCustomer.status === 'Waiting' ||
+            savedCustomer.status === 'Serving'
+          )
+        ) {
+          setJoinedToken(savedCustomer.token)
+          setSelectedServiceId(savedCustomer.serviceId)
+        } else if (
+          savedCustomer?.status === 'Completed'
+        ) {
+          clearQueueToken()
+          setJoinedToken(savedCustomer.token)
+        } else {
+          clearQueueToken()
+          setJoinedToken(null)
+          setSelectedServiceId(null)
+        }
+      }
     } catch (err) {
       if (version !== requestVersion.current) return
 
@@ -136,6 +172,7 @@ function LiveQueue() {
     }
   }, [])
 
+  // Active queue customers
   const queue = (queueData?.queue ?? []).filter(
     (customer) => customer.status !== 'Completed'
   )
@@ -160,7 +197,6 @@ function LiveQueue() {
   function formatToken(token: number) {
     return `#${String(token).padStart(2, '0')}`
   }
-
   // Join queue through backend
     async function handleJoinQueue() {
     if (
@@ -190,6 +226,12 @@ function LiveQueue() {
       const response = await joinQueueApi(selectedServiceId)
 
       setJoinedToken(response.item.token)
+            // Save customer token in browser storage
+      saveQueueToken({
+        token: response.item.token,
+        serviceId: response.item.serviceId,
+        joinedAt: response.item.joinedAt,
+      })
 
       await refreshQueue()
     } catch (err) {
