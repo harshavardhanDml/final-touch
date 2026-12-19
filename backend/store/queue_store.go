@@ -1,6 +1,9 @@
 package store
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"sync"
 	"time"
@@ -58,6 +61,7 @@ func (q *QueueStore) GetQueue() []models.QueueItem {
 }
 
 // Add a customer to the queue
+
 func (q *QueueStore) JoinQueue(service models.Service) (models.QueueItem, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -67,14 +71,23 @@ func (q *QueueStore) JoinQueue(service models.Service) (models.QueueItem, error)
 			errors.New("salon is currently " + string(q.salonStatus))
 	}
 
+	// Generate a unique cancellation key
+	var key [32]byte
+
+	if _, err := rand.Read(key[:]); err != nil {
+		return models.QueueItem{},
+			errors.New("unable to generate cancellation key")
+	}
+
 	item := models.QueueItem{
-		Token:     q.nextToken,
-		ServiceID: service.ID,
-		Service:   service.Name,
-		Duration:  service.Duration,
-		Price:     service.Price,
-		Status:    models.StatusWaiting,
-		JoinedAt:  time.Now(),
+		Token:           q.nextToken,
+		ServiceID:       service.ID,
+		Service:         service.Name,
+		Duration:        service.Duration,
+		Price:           service.Price,
+		Status:          models.StatusWaiting,
+		JoinedAt:        time.Now(),
+		CancellationKey: hex.EncodeToString(key[:]),
 	}
 
 	q.items = append(q.items, item)
@@ -136,4 +149,36 @@ func (q *QueueStore) CompleteService(token int) (models.QueueItem, error) {
 
 	return models.QueueItem{},
 		errors.New("customer token not found")
+}
+
+// Cancel a waiting customer's queue registration
+func (q *QueueStore) CancelQueue(token int, key string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	for i := range q.items {
+		if q.items[i].Token != token {
+			continue
+		}
+
+		// Verify customer cancellation key
+		if key == "" || subtle.ConstantTimeCompare(
+			[]byte(q.items[i].CancellationKey),
+			[]byte(key),
+		) != 1 {
+			return errors.New("invalid cancellation key")
+		}
+
+		// Only waiting customers can cancel
+		if q.items[i].Status != models.StatusWaiting {
+			return errors.New("only waiting customers can cancel")
+		}
+
+		// Remove customer from the queue
+		q.items = append(q.items[:i], q.items[i+1:]...)
+
+		return nil
+	}
+
+	return errors.New("customer token not found")
 }

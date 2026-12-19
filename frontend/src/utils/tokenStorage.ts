@@ -4,6 +4,7 @@ export type SavedQueueToken = {
   token: number
   serviceId: number
   joinedAt: string
+  cancellationKey?: string
 }
 
 // Save customer token
@@ -41,6 +42,11 @@ export function getSavedQueueToken(): SavedQueueToken | null {
       token: data.token,
       serviceId: data.serviceId,
       joinedAt: data.joinedAt,
+      cancellationKey:
+        typeof data.cancellationKey === 'string' &&
+        /^[0-9a-f]{64}$/.test(data.cancellationKey)
+          ? data.cancellationKey
+          : undefined,
     }
   } catch {
     clearQueueToken()
