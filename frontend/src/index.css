@@ -1,0 +1,36 @@
+
+@import "tailwindcss";
+
+@theme {
+  --color-brand-dark: #141414;
+  --color-brand-gold: #D4AF70;
+  --color-brand-ivory: #F5F1E8;
+  --color-brand-surface: #202020;
+}
+
+:root {
+  font-family: Inter, Arial, sans-serif;
+  color: #F5F1E8;
+  background-color: #141414;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: #D4AF70;
+  color: #141414;
+}
