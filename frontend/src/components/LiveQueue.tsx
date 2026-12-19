@@ -1,82 +1,126 @@
-import { useState } from 'react'
-import { Users, Clock, Scissors, UserPlus } from 'lucide-react'
 
-type QueueCustomer = {
-  token: number
-  service: string
-  duration: number
-  status: 'Serving' | 'Waiting'
-}
+import { useEffect, useRef, useState } from 'react'
+import {
+  Users,
+  Clock,
+  Scissors,
+  UserPlus,
+  Loader2,
+  AlertCircle,
+} from 'lucide-react'
 
-const initialQueue: QueueCustomer[] = [
-  {
-    token: 4,
-    service: 'Classic Haircut',
-    duration: 20,
-    status: 'Serving',
-  },
-  {
-    token: 5,
-    service: 'Beard Trimming',
-    duration: 15,
-    status: 'Waiting',
-  },
-  {
-    token: 6,
-    service: 'Classic Haircut',
-    duration: 20,
-    status: 'Waiting',
-  },
-  {
-    token: 7,
-    service: 'Haircut + Beard',
-    duration: 35,
-    status: 'Waiting',
-  },
-]
+import {
+  getQueue,
+  joinQueue as joinQueueApi,
+} from '../api/queue'
+
+import type { QueueResponse } from '../api/queue'
 
 function LiveQueue() {
-  const [queue, setQueue] = useState(initialQueue)
-  const [joinedToken, setJoinedToken] = useState<number | null>(null)
+  const [queueData, setQueueData] =
+    useState<QueueResponse | null>(null)
 
-  const waitingCustomers = queue.filter(
-    (customer) => customer.status === 'Waiting'
+  const [joinedToken, setJoinedToken] =
+    useState<number | null>(null)
+
+  const [loading, setLoading] = useState(true)
+  const [joining, setJoining] = useState(false)
+  const [error, setError] = useState('')
+  const [joinError, setJoinError] = useState('')
+
+  const requestVersion = useRef(0)
+
+  // Retrieve queue from backend
+  async function refreshQueue() {
+    const version = ++requestVersion.current
+
+    try {
+      const data = await getQueue()
+
+      if (version !== requestVersion.current) return
+
+      setQueueData(data)
+      setError('')
+    } catch (err) {
+      if (version !== requestVersion.current) return
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load the queue'
+      )
+    } finally {
+      if (version === requestVersion.current) {
+        setLoading(false)
+      }
+    }
+  }
+
+  // Load queue and refresh every 5 seconds
+  useEffect(() => {
+  const versionRef = requestVersion
+
+  const initialRequest = window.setTimeout(() => {
+    void refreshQueue()
+  }, 0)
+
+  const interval = window.setInterval(() => {
+    void refreshQueue()
+  }, 5000)
+
+  return () => {
+    window.clearTimeout(initialRequest)
+    window.clearInterval(interval)
+    versionRef.current++
+  }
+}, [])
+
+  const queue = (queueData?.queue ?? []).filter(
+    (customer) => customer.status !== 'Completed'
   )
 
-  const currentCustomer = queue.find(
-    (customer) => customer.status === 'Serving'
+  const waitingCount = queueData?.waitingCount ?? 0
+  const estimatedWait = queueData?.estimatedWait ?? 0
+  const nowServing = queueData?.nowServing ?? 0
+
+  const joinedCustomer = queueData?.queue.find(
+    (customer) => customer.token === joinedToken
   )
 
-  const estimatedWait = queue.reduce(
-    (total, customer) => total + customer.duration,
-    0
-  )
+  const serviceCompleted =
+    joinedCustomer?.status === 'Completed'
 
   function formatToken(token: number) {
     return `#${String(token).padStart(2, '0')}`
   }
 
-  function joinQueue() {
-    if (joinedToken !== null) return
+  // Join queue through backend
+  async function handleJoinQueue() {
+    if (joining) return
 
-    const newToken = Math.max(
-      0,
-      ...queue.map((customer) => customer.token)
-    ) + 1
-
-    const newCustomer: QueueCustomer = {
-      token: newToken,
-      service: 'Classic Haircut',
-      duration: 20,
-      status: 'Waiting',
+    if (joinedToken !== null && !serviceCompleted) {
+      return
     }
 
-    setQueue((previousQueue) => [
-      ...previousQueue,
-      newCustomer,
-    ])
+    setJoining(true)
+    setJoinError('')
 
-    setJoinedToken(newToken)
+    try {
+      // Service ID 1 = Classic Haircut
+      const response = await joinQueueApi(1)
+
+      setJoinedToken(response.item.token)
+
+      await refreshQueue()
+    } catch (err) {
+      setJoinError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to join the queue'
+      )
+    } finally {
+      setJoining(false)
+    }
   }
 
   return (
@@ -101,137 +145,256 @@ function LiveQueue() {
           </p>
         </div>
 
-        {/* Salon status */}
+        {/* API connection status */}
         <div className="mb-6 flex items-center justify-between rounded-xl border border-white/10 bg-brand-surface p-5">
-          <span className="font-semibold">Salon Status</span>
+          <span className="font-semibold">
+            Queue Connection
+          </span>
 
-          <span className="flex items-center gap-2 text-sm text-green-400">
-            <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-green-400" />
-            Open Now
+          <span
+            className={`flex items-center gap-2 text-sm ${
+              loading
+                ? 'text-brand-gold'
+                : error
+                  ? 'text-red-400'
+                  : 'text-green-400'
+            }`}
+          >
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                loading
+                  ? 'animate-pulse bg-brand-gold'
+                  : error
+                    ? 'bg-red-400'
+                    : 'animate-pulse bg-green-400'
+              }`}
+            />
+
+            {loading
+              ? 'Connecting'
+              : error
+                ? 'Disconnected'
+                : 'Live'}
           </span>
         </div>
 
-        {/* Queue statistics */}
-        <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {/* Loading state */}
+        {loading && (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-3 py-12 text-brand-gold"
+          >
+            <Loader2
+              className="animate-spin"
+              size={24}
+            />
+            Loading live queue...
+          </div>
+        )}
 
-          <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
-            <Users className="mx-auto mb-4 text-brand-gold" size={28} />
-
-            <h3 className="text-3xl font-bold text-brand-gold">
-              {waitingCustomers.length}
-            </h3>
+        {/* Connection error */}
+        {error && (
+          <div
+            role="alert"
+            className="mb-6 rounded-xl border border-red-500/20 bg-red-500/10 p-5"
+          >
+            <div className="flex items-center gap-3 text-red-400">
+              <AlertCircle size={20} />
+              {error}
+            </div>
 
             <p className="mt-2 text-sm text-gray-400">
-              Customers Waiting
+              {queueData
+                ? 'Showing the last available queue information.'
+                : 'Please check whether the backend is running.'}
             </p>
+
+            <button
+              type="button"
+              onClick={() => void refreshQueue()}
+              className="mt-4 rounded-lg bg-brand-gold px-4 py-2 text-sm font-semibold text-brand-dark"
+            >
+              Try Again
+            </button>
           </div>
+        )}
 
-          <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
-            <Clock className="mx-auto mb-4 text-brand-gold" size={28} />
+        {queueData && (
+          <>
+            {/* Queue statistics */}
+            <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
 
-            <h3 className="text-3xl font-bold text-brand-gold">
-              {estimatedWait} min
-            </h3>
+              <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
+                <Users
+                  className="mx-auto mb-4 text-brand-gold"
+                  size={28}
+                />
 
-            <p className="mt-2 text-sm text-gray-400">
-              Estimated Wait for New Arrival
-            </p>
-          </div>
+                <h3 className="text-3xl font-bold text-brand-gold">
+                  {waitingCount}
+                </h3>
 
-          <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
-            <Scissors className="mx-auto mb-4 text-brand-gold" size={28} />
+                <p className="mt-2 text-sm text-gray-400">
+                  Customers Waiting
+                </p>
+              </div>
 
-            <h3 className="text-3xl font-bold text-brand-gold">
-              {currentCustomer
-                ? formatToken(currentCustomer.token)
-                : '—'}
-            </h3>
+              <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
+                <Clock
+                  className="mx-auto mb-4 text-brand-gold"
+                  size={28}
+                />
 
-            <p className="mt-2 text-sm text-gray-400">
-              Now Serving
-            </p>
-          </div>
+                <h3 className="text-3xl font-bold text-brand-gold">
+                  {estimatedWait} min
+                </h3>
 
-        </div>
+                <p className="mt-2 text-sm text-gray-400">
+                  Estimated Wait for New Arrival
+                </p>
+              </div>
 
-        {/* Current queue */}
-        <div className="rounded-2xl border border-white/10 bg-brand-surface p-6">
+              <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
+                <Scissors
+                  className="mx-auto mb-4 text-brand-gold"
+                  size={28}
+                />
 
-          <h3 className="mb-6 text-xl font-semibold">
-            Current Queue
-          </h3>
+                <h3 className="text-3xl font-bold text-brand-gold">
+                  {nowServing > 0
+                    ? formatToken(nowServing)
+                    : '—'}
+                </h3>
 
-          <div className="divide-y divide-white/10">
+                <p className="mt-2 text-sm text-gray-400">
+                  Now Serving
+                </p>
+              </div>
 
-            {queue.map((customer) => (
-              <div
-                key={customer.token}
-                className="flex items-center justify-between gap-3 py-5"
-              >
-                <div className="flex items-center gap-4">
+            </div>
 
-                  <div className="rounded-lg bg-brand-gold/10 px-4 py-3 font-bold text-brand-gold">
-                    {formatToken(customer.token)}
-                  </div>
+            {/* Current queue */}
+            <div className="rounded-2xl border border-white/10 bg-brand-surface p-6">
 
-                  <div>
-                    <h4 className="font-medium">
-                      {customer.service}
-                    </h4>
+              <h3 className="mb-6 text-xl font-semibold">
+                Current Queue
+              </h3>
 
-                    <p className="mt-1 text-xs text-gray-400">
-                      {customer.duration} min
-                      {customer.token === joinedToken
-                        ? ' · Your token'
-                        : ''}
-                    </p>
-                  </div>
+              {queue.length === 0 ? (
+                <div className="py-8 text-center">
+                  <Scissors
+                    className="mx-auto mb-4 text-brand-gold"
+                    size={32}
+                  />
+
+                  <p className="font-medium">
+                    No customers in the queue
+                  </p>
+
+                  <p className="mt-2 text-sm text-gray-400">
+                    Be the first to join!
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-white/10">
+
+                  {queue.map((customer) => (
+                    <div
+                      key={customer.token}
+                      className="flex items-center justify-between gap-3 py-5"
+                    >
+                      <div className="flex items-center gap-4">
+
+                        <div className="rounded-lg bg-brand-gold/10 px-4 py-3 font-bold text-brand-gold">
+                          {formatToken(customer.token)}
+                        </div>
+
+                        <div>
+                          <h4 className="font-medium">
+                            {customer.service}
+                          </h4>
+
+                          <p className="mt-1 text-xs text-gray-400">
+                            {customer.duration} min
+                            {customer.token === joinedToken
+                              ? ' · Your token'
+                              : ''}
+                          </p>
+                        </div>
+
+                      </div>
+
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs ${
+                          customer.status === 'Serving'
+                            ? 'bg-green-500/10 text-green-400'
+                            : 'bg-brand-gold/10 text-brand-gold'
+                        }`}
+                      >
+                        {customer.status}
+                      </span>
+                    </div>
+                  ))}
 
                 </div>
+              )}
 
-                <span
-                  className={`rounded-full px-3 py-1 text-xs ${
-                    customer.status === 'Serving'
-                      ? 'bg-green-500/10 text-green-400'
-                      : 'bg-brand-gold/10 text-brand-gold'
-                  }`}
-                >
-                  {customer.status}
-                </span>
+            </div>
 
-              </div>
-            ))}
+            {/* Join queue button */}
+            <button
+              type="button"
+              onClick={handleJoinQueue}
+              disabled={
+                joining ||
+                Boolean(error) ||
+                (joinedToken !== null && !serviceCompleted)
+              }
+              className="mt-6 flex w-full items-center justify-center gap-3 rounded-xl bg-brand-gold px-6 py-4 font-semibold text-brand-dark transition hover:bg-brand-ivory disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {joining ? (
+                <Loader2
+                  className="animate-spin"
+                  size={20}
+                />
+              ) : (
+                <UserPlus size={20} />
+              )}
 
-          </div>
+              {joining
+                ? 'Joining Queue...'
+                : joinedToken !== null && !serviceCompleted
+                  ? `Queue Joined — ${formatToken(joinedToken)}`
+                  : 'Join the Queue'}
+            </button>
 
-        </div>
+            {joinError && (
+              <p
+                role="alert"
+                className="mt-4 text-center text-sm text-red-400"
+              >
+                {joinError}
+              </p>
+            )}
 
-        {/* Join queue button */}
-        <button
-          type="button"
-          onClick={joinQueue}
-          disabled={joinedToken !== null}
-          className="mt-6 flex w-full items-center justify-center gap-3 rounded-xl bg-brand-gold px-6 py-4 font-semibold text-brand-dark transition hover:bg-brand-ivory disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <UserPlus size={20} />
-
-          {joinedToken !== null
-            ? `Queue Joined — ${formatToken(joinedToken)}`
-            : 'Join the Queue'}
-        </button>
-
-        {joinedToken !== null && (
-          <p
-            role="status"
-            className="mt-4 text-center text-sm text-green-400"
-          >
-            You have successfully joined the demo queue.
-            Your token is {formatToken(joinedToken)}.
-          </p>
+            {joinedToken !== null && (
+              <p
+                role="status"
+                className="mt-4 text-center text-sm text-green-400"
+              >
+                {serviceCompleted
+                  ? 'Your service has been completed. Thank you!'
+                  : joinedCustomer?.status === 'Serving'
+                    ? `It's your turn! Token ${formatToken(joinedToken)} is now being served.`
+                    : `You have joined the queue. Your token is ${formatToken(joinedToken)}.`}
+              </p>
+            )}
+          </>
         )}
 
         <p className="mt-6 text-center text-xs text-gray-500">
-          Demo queue · Estimated waiting times may vary.
+          Queue refreshes every 5 seconds.
+          Estimated waiting times may vary.
         </p>
 
       </div>

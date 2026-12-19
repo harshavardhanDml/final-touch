@@ -1,4 +1,5 @@
-import { useState } from 'react'
+
+import { useEffect, useRef, useState } from 'react'
 import {
   Scissors,
   Users,
@@ -8,72 +9,133 @@ import {
   UserPlus,
   Clock,
   ArrowLeft,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react'
 
+import { getServices } from '../api/services'
+import type { Service } from '../api/services'
+
+import {
+  getQueue,
+  joinQueue,
+  startService as startServiceApi,
+  completeService as completeServiceApi,
+} from '../api/queue'
+
+import type { QueueResponse } from '../api/queue'
+
 type SalonStatus = 'Open' | 'On Break' | 'Closed'
-
-type Customer = {
-  token: number
-  service: string
-  duration: number
-  price: number
-  status: 'Serving' | 'Waiting'
-}
-
-const services = [
-  { name: 'Classic Haircut', price: 100, duration: 20 },
-  { name: 'Beard Trimming', price: 60, duration: 15 },
-  { name: 'Hair Styling', price: 150, duration: 25 },
-  { name: 'Haircut + Beard', price: 150, duration: 35 },
-  { name: 'Hair Coloring', price: 300, duration: 45 },
-  { name: 'Facial & Cleanup', price: 250, duration: 30 },
-]
-
-const initialQueue: Customer[] = [
-  {
-    token: 4,
-    service: 'Classic Haircut',
-    duration: 20,
-    price: 100,
-    status: 'Serving',
-  },
-  {
-    token: 5,
-    service: 'Beard Trimming',
-    duration: 15,
-    price: 60,
-    status: 'Waiting',
-  },
-  {
-    token: 6,
-    service: 'Classic Haircut',
-    duration: 20,
-    price: 100,
-    status: 'Waiting',
-  },
-  {
-    token: 7,
-    service: 'Haircut + Beard',
-    duration: 35,
-    price: 150,
-    status: 'Waiting',
-  },
-]
 
 function BarberDashboard() {
   const [salonStatus, setSalonStatus] =
     useState<SalonStatus>('Open')
 
-  const [queue, setQueue] = useState(initialQueue)
-  const [completed, setCompleted] = useState(0)
-  const [revenue, setRevenue] = useState(0)
-  const [nextToken, setNextToken] = useState(8)
-  const [selectedService, setSelectedService] =
-    useState('Classic Haircut')
+  const [queueData, setQueueData] =
+    useState<QueueResponse | null>(null)
 
-  const waitingCount = queue.filter(
-    (customer) => customer.status === 'Waiting'
-  ).length
+  const [services, setServices] = useState<Service[]>([])
+  const [selectedService, setSelectedService] = useState(1)
+
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [serviceError, setServiceError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [message, setMessage] = useState('')
+
+  const requestVersion = useRef(0)
+  const actionLock = useRef(false)
+
+  async function refreshQueue() {
+    const version = ++requestVersion.current
+
+    try {
+      const data = await getQueue()
+
+      if (version !== requestVersion.current) return
+
+      setQueueData(data)
+      setError('')
+    } catch (err) {
+      if (version !== requestVersion.current) return
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load queue'
+      )
+    } finally {
+      if (version === requestVersion.current) {
+        setLoading(false)
+      }
+    }
+  }
+
+  
+useEffect(() => {
+  let active = true
+  const versionRef = requestVersion
+
+  async function loadServices() {
+    try {
+      const data = await getServices()
+
+      if (!active) return
+
+      setServices(data)
+
+      if (data.length > 0) {
+        setSelectedService(data[0].id)
+      }
+    } catch (err) {
+      if (!active) return
+
+      setServiceError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load services'
+      )
+    }
+  }
+
+  void loadServices()
+
+  const initialRequest = window.setTimeout(() => {
+    void refreshQueue()
+  }, 0)
+
+  const interval = window.setInterval(() => {
+    void refreshQueue()
+  }, 5000)
+
+  return () => {
+    active = false
+    window.clearTimeout(initialRequest)
+    window.clearInterval(interval)
+    versionRef.current++
+  }
+}, [])
+
+  const allCustomers = queueData?.queue ?? []
+
+  const queue = allCustomers.filter(
+    (customer) => customer.status !== 'Completed'
+  )
+
+  const completedCustomers = allCustomers.filter(
+    (customer) => customer.status === 'Completed'
+  )
+
+  const completed = completedCustomers.length
+
+  const revenue = completedCustomers.reduce(
+    (total, customer) => total + customer.price,
+    0
+  )
+
+  const waitingCount = queueData?.waitingCount ?? 0
+  const estimatedWait = queueData?.estimatedWait ?? 0
 
   const currentCustomer = queue.find(
     (customer) => customer.status === 'Serving'
@@ -83,37 +145,47 @@ function BarberDashboard() {
     (customer) => customer.status === 'Waiting'
   )
 
-  const estimatedWait = queue.reduce(
-    (total, customer) => total + customer.duration,
-    0
-  )
-
   function formatToken(token: number) {
     return `#${String(token).padStart(2, '0')}`
   }
 
-  function addWalkIn() {
-    if (salonStatus !== 'Open') return
+  async function runAction(
+    action: () => Promise<{ message: string }>
+  ) {
+    if (actionLock.current || error || !queueData) return
 
-    const service = services.find(
-      (item) => item.name === selectedService
-    )
+    actionLock.current = true
+    setBusy(true)
+    setActionError('')
+    setMessage('')
 
-    if (!service) return
+    try {
+      const response = await action()
 
-    const customer: Customer = {
-      token: nextToken,
-      service: service.name,
-      duration: service.duration,
-      price: service.price,
-      status: 'Waiting',
+      setMessage(response.message)
+
+      await refreshQueue()
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to complete action'
+      )
+
+      await refreshQueue()
+    } finally {
+      actionLock.current = false
+      setBusy(false)
     }
-
-    setQueue((previous) => [...previous, customer])
-    setNextToken((previous) => previous + 1)
   }
 
-  function startService(token: number) {
+  async function addWalkIn() {
+    if (salonStatus !== 'Open' || services.length === 0) return
+
+    await runAction(() => joinQueue(selectedService))
+  }
+
+  async function startService(token: number) {
     if (
       currentCustomer ||
       salonStatus !== 'Open' ||
@@ -122,54 +194,40 @@ function BarberDashboard() {
       return
     }
 
-    setQueue((previous) =>
-      previous.map((customer) =>
-        customer.token === token
-          ? { ...customer, status: 'Serving' }
-          : customer
-      )
-    )
+    await runAction(() => startServiceApi(token))
   }
 
-  function completeService(token: number) {
-    const customer = queue.find(
-      (item) =>
-        item.token === token &&
-        item.status === 'Serving'
-    )
+  async function completeService(token: number) {
+    if (currentCustomer?.token !== token) return
 
-    if (!customer) return
-
-    setCompleted((previous) => previous + 1)
-    setRevenue((previous) => previous + customer.price)
-
-    setQueue((previous) =>
-      previous.filter((item) => item.token !== token)
-    )
+    await runAction(() => completeServiceApi(token))
   }
 
   const stats = [
     {
       label: 'Waiting Customers',
-      value: waitingCount,
+      value: queueData ? waitingCount : '—',
       icon: Users,
     },
     {
       label: 'Estimated Wait',
-      value: `${estimatedWait} min`,
+      value: queueData ? `${estimatedWait} min` : '—',
       icon: Clock,
     },
     {
       label: 'Completed Services',
-      value: completed,
+      value: queueData ? completed : '—',
       icon: CheckCircle,
     },
     {
       label: 'Session Revenue',
-      value: `₹${revenue}`,
+      value: queueData ? `₹${revenue}` : '—',
       icon: Wallet,
     },
   ]
+
+  const actionsDisabled =
+    busy || loading || Boolean(error) || !queueData
 
   return (
     <div className="min-h-screen bg-brand-dark">
@@ -224,7 +282,66 @@ function BarberDashboard() {
           <p className="mt-3 text-gray-400">
             Manage your salon from one place.
           </p>
+
+          <div className="mt-4 flex items-center gap-2 text-sm">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                error
+                  ? 'bg-red-500'
+                  : loading
+                    ? 'bg-yellow-500'
+                    : 'bg-green-500'
+              }`}
+            />
+
+            <span className="text-gray-400">
+              {error
+                ? 'Backend disconnected'
+                : loading
+                  ? 'Connecting to backend...'
+                  : 'Connected to live queue'}
+            </span>
+          </div>
         </div>
+
+        {/* Connection error */}
+        {error && (
+          <div
+            role="alert"
+            className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-red-400"
+          >
+            <AlertCircle size={20} />
+            <span className="flex-1">{error}</span>
+
+            <button
+              type="button"
+              onClick={() => void refreshQueue()}
+              className="rounded-lg border border-red-400 px-4 py-2"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Action feedback */}
+        {actionError && (
+          <div
+            role="alert"
+            className="mb-6 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-red-400"
+          >
+            {actionError}
+          </div>
+        )}
+
+        {message && (
+          <div
+            role="status"
+            className="mb-6 flex items-center gap-3 rounded-xl border border-green-500/30 bg-green-500/10 p-4 text-green-400"
+          >
+            <CheckCircle size={20} />
+            {message}
+          </div>
+        )}
 
         {/* Statistics */}
         <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -269,6 +386,7 @@ function BarberDashboard() {
                 <button
                   key={status}
                   type="button"
+                  disabled={busy}
                   aria-pressed={salonStatus === status}
                   onClick={() => setSalonStatus(status)}
                   className={`rounded-lg border px-5 py-3 text-sm font-semibold transition ${
@@ -292,6 +410,10 @@ function BarberDashboard() {
             Current status: {salonStatus}
           </p>
 
+          <p className="mt-2 text-xs text-yellow-400">
+            Availability is currently local to this dashboard.
+          </p>
+
         </div>
 
         {/* Walk-in customer */}
@@ -302,20 +424,33 @@ function BarberDashboard() {
             Add Walk-in Customer
           </h3>
 
+          {serviceError && (
+            <p className="mb-4 text-sm text-red-400">
+              {serviceError}
+            </p>
+          )}
+
           <div className="flex flex-col gap-4 sm:flex-row">
 
             <select
               aria-label="Walk-in service"
               value={selectedService}
+              disabled={busy || services.length === 0}
               onChange={(event) =>
-                setSelectedService(event.target.value)
+                setSelectedService(Number(event.target.value))
               }
               className="flex-1 rounded-lg border border-white/10 bg-brand-dark px-4 py-3 outline-none focus:border-brand-gold"
             >
+              {services.length === 0 && (
+                <option value={selectedService}>
+                  No services available
+                </option>
+              )}
+
               {services.map((service) => (
                 <option
-                  key={service.name}
-                  value={service.name}
+                  key={service.id}
+                  value={service.id}
                 >
                   {service.name} — ₹{service.price}
                 </option>
@@ -325,7 +460,11 @@ function BarberDashboard() {
             <button
               type="button"
               onClick={addWalkIn}
-              disabled={salonStatus !== 'Open'}
+              disabled={
+                actionsDisabled ||
+                salonStatus !== 'Open' ||
+                services.length === 0
+              }
               className="rounded-lg bg-brand-gold px-6 py-3 font-semibold text-brand-dark disabled:cursor-not-allowed disabled:opacity-40"
             >
               Add Customer
@@ -342,7 +481,21 @@ function BarberDashboard() {
             Manage Queue
           </h3>
 
-          {queue.length === 0 && (
+          {loading && (
+            <div className="flex items-center justify-center gap-3 py-8 text-gray-400">
+              <Loader2 className="animate-spin" />
+              Loading live queue...
+            </div>
+          )}
+
+          {busy && (
+            <div className="mb-4 flex items-center gap-2 text-sm text-brand-gold">
+              <Loader2 size={18} className="animate-spin" />
+              Updating queue...
+            </div>
+          )}
+
+          {!loading && !error && queue.length === 0 && (
             <p className="py-8 text-center text-gray-400">
               No customers in the queue.
             </p>
@@ -371,7 +524,13 @@ function BarberDashboard() {
                       {customer.duration} min · ₹{customer.price}
                     </p>
 
-                    <p className="mt-1 text-xs text-brand-gold">
+                    <p
+                      className={`mt-1 text-xs ${
+                        customer.status === 'Serving'
+                          ? 'text-green-400'
+                          : 'text-brand-gold'
+                      }`}
+                    >
                       {customer.status}
                     </p>
                   </div>
@@ -384,7 +543,8 @@ function BarberDashboard() {
                     onClick={() =>
                       completeService(customer.token)
                     }
-                    className="rounded-lg bg-green-500/15 px-5 py-3 text-sm font-semibold text-green-400 hover:bg-green-500/25"
+                    disabled={actionsDisabled}
+                    className="rounded-lg bg-green-500/15 px-5 py-3 text-sm font-semibold text-green-400 hover:bg-green-500/25 disabled:opacity-40"
                   >
                     Complete
                   </button>
@@ -395,6 +555,7 @@ function BarberDashboard() {
                       startService(customer.token)
                     }
                     disabled={
+                      actionsDisabled ||
                       Boolean(currentCustomer) ||
                       salonStatus !== 'Open' ||
                       nextCustomer?.token !== customer.token
@@ -422,13 +583,13 @@ function BarberDashboard() {
 
           <p className="mt-4 text-sm text-gray-400">
             Customer appointments will appear here
-            after backend integration.
+            after booking API integration.
           </p>
 
         </div>
 
         <p className="mt-8 text-center text-xs text-gray-500">
-          FINAL TOUCH · Development Dashboard · Demo Data
+          FINAL TOUCH · Live Queue · Updates every 5 seconds
         </p>
 
       </main>
