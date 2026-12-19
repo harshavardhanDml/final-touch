@@ -21,7 +21,20 @@ import type { QueueResponse } from '../api/queue'
 import { getSalonStatus } from '../api/salon'
 import type { SalonStatus } from '../api/salon'
 
+import { getServices } from '../api/services'
+import type { Service } from '../api/services'
+
 function LiveQueue() {
+    const [services, setServices] = useState<Service[]>([])
+
+  const [selectedServiceId, setSelectedServiceId] =
+    useState<number | null>(null)
+
+  const [servicesLoading, setServicesLoading] =
+    useState(true)
+
+  const [servicesError, setServicesError] =
+    useState('')
   const [queueData, setQueueData] =
     useState<QueueResponse | null>(null)
 
@@ -38,6 +51,37 @@ function LiveQueue() {
 
   const requestVersion = useRef(0)
   const joinLock = useRef(false)
+    // Fetch available salon services
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadServices() {
+      try {
+        const data = await getServices()
+
+        if (cancelled) return
+
+        setServices(data)
+        setServicesError('')
+      } catch {
+        if (cancelled) return
+
+        setServicesError(
+          'Unable to load services. Please try again.'
+        )
+      } finally {
+        if (!cancelled) {
+          setServicesLoading(false)
+        }
+      }
+    }
+
+    void loadServices()
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Retrieve queue and salon status from backend
   async function refreshQueue() {
@@ -118,13 +162,20 @@ function LiveQueue() {
   }
 
   // Join queue through backend
-  async function handleJoinQueue() {
+    async function handleJoinQueue() {
     if (
       joinLock.current ||
       joining ||
       alreadyJoined ||
-      !isSalonOpen
+      !isSalonOpen ||
+      servicesLoading ||
+      servicesError
     ) {
+      return
+    }
+
+    if (selectedServiceId === null) {
+      setJoinError('Please select a service first.')
       return
     }
 
@@ -135,8 +186,8 @@ function LiveQueue() {
     setJoinError('')
 
     try {
-      // Service ID 1 = Classic Haircut
-      const response = await joinQueueApi(1)
+      // Join queue with the selected service
+      const response = await joinQueueApi(selectedServiceId)
 
       setJoinedToken(response.item.token)
 
@@ -154,7 +205,26 @@ function LiveQueue() {
       setJoining(false)
     }
   }
+    // Get selected service details
+  const selectedService = services.find(
+    (service) => service.id === selectedServiceId
+  )
+    // Find customer's position in the active queue
+  const customerPosition = queue.findIndex(
+    (customer) => customer.token === joinedToken
+  )
 
+  // Get customers ahead of the current customer
+  const customersAhead =
+    customerPosition >= 0
+      ? queue.slice(0, customerPosition)
+      : []
+
+  // Calculate personal estimated waiting time
+  const personalWaitingTime = customersAhead.reduce(
+    (total, customer) => total + customer.duration,
+    0
+  )
   // Determine availability appearance
   const statusColor =
     error || salonStatus === null
@@ -471,16 +541,151 @@ function LiveQueue() {
               )}
 
             </div>
+{/* Service Selection */}
+<div className="mt-6 rounded-2xl border border-white/10 bg-brand-surface p-6">
 
+  <div className="mb-5 flex items-center gap-3">
+    <Scissors className="text-brand-gold" size={24} />
+
+    <h3 className="text-xl font-semibold text-brand-ivory">
+      Choose Your Service
+    </h3>
+  </div>
+
+  <p className="mb-5 text-sm text-gray-400">
+    Select your preferred service before joining the queue.
+  </p>
+
+  {servicesLoading ? (
+    <div className="flex items-center gap-3 text-gray-400">
+      <Loader2 className="animate-spin" size={20} />
+      Loading services...
+    </div>
+  ) : servicesError ? (
+    <p role="alert" className="text-sm text-red-400">
+      {servicesError}
+    </p>
+  ) : services.length === 0 ? (
+    <p className="text-sm text-gray-400">
+      No services are currently available.
+    </p>
+  ) : (
+    <select
+      aria-label="Choose your service"
+      value={selectedServiceId ?? ''}
+      onChange={(event) => {
+        const value = event.target.value
+
+        setSelectedServiceId(
+          value === '' ? null : Number(value)
+        )
+      }}
+      disabled={joining || alreadyJoined || !isSalonOpen}
+      className="w-full cursor-pointer rounded-xl border border-white/15 bg-brand-dark px-4 py-4 text-brand-ivory outline-none transition hover:border-brand-gold/60 focus:border-brand-gold disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <option value="">
+        Select a service
+      </option>
+
+      {services.map((service) => (
+        <option key={service.id} value={service.id}>
+          {service.name} — ₹{service.price} — {service.duration} min
+        </option>
+      ))}
+    </select>
+  )}
+</div>
+{/* Dynamic Service Summary */}
+{selectedService && !serviceCompleted && (
+  <div className="mt-6 rounded-2xl border border-brand-gold/30 bg-brand-surface p-6">
+
+    <div className="mb-6 flex items-center gap-3">
+      <Scissors
+        size={24}
+        className="text-brand-gold"
+      />
+
+      <h3 className="text-xl font-semibold text-brand-ivory">
+        Your Service Summary
+      </h3>
+    </div>
+
+    <div className="space-y-4">
+
+      <div className="flex items-center justify-between">
+        <span className="text-gray-400">
+          Selected Service
+        </span>
+
+        <span className="font-semibold">
+          {selectedService.name}
+        </span>
+      </div>
+
+      <div className="flex items-center justify-between">
+        <span className="text-gray-400">
+          Service Duration
+        </span>
+
+        <span className="font-semibold">
+          {selectedService.duration} min
+        </span>
+      </div>
+
+      <div className="flex items-center justify-between">
+        <span className="text-gray-400">
+          Customers Ahead
+        </span>
+
+        <span className="font-semibold">
+          {alreadyJoined
+            ? customersAhead.length
+            : queue.length}
+        </span>
+      </div>
+
+      <div className="flex items-center justify-between">
+        <span className="text-gray-400">
+          Estimated Wait
+        </span>
+
+        <span className="font-semibold text-brand-gold">
+          {isSalonOpen
+            ? `${alreadyJoined
+                ? personalWaitingTime
+                : estimatedWait} min`
+            : '—'}
+        </span>
+      </div>
+
+    </div>
+
+    <div className="my-5 border-t border-white/10" />
+
+    <div className="flex items-center justify-between">
+      <span className="text-lg font-semibold">
+        Total Price
+      </span>
+
+      <span className="text-3xl font-bold text-brand-gold">
+        ₹{selectedService.price}
+      </span>
+    </div>
+
+  </div>
+)}
             {/* Join Queue button */}
             <button
               type="button"
               onClick={handleJoinQueue}
               disabled={
-                joining ||
-                !isSalonOpen ||
-                alreadyJoined
-              }
+  joining ||
+  !isSalonOpen ||
+  alreadyJoined ||
+  servicesLoading ||
+  !!servicesError ||
+  selectedServiceId === null
+}
               className="mt-6 flex w-full items-center justify-center gap-3 rounded-xl bg-brand-gold px-6 py-4 font-semibold text-brand-dark transition hover:bg-brand-ivory disabled:cursor-not-allowed disabled:opacity-60"
             >
 
