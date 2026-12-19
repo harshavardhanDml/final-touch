@@ -1,4 +1,3 @@
-
 package handlers
 
 import (
@@ -68,7 +67,15 @@ func JoinQueue(c *gin.Context) {
 		return
 	}
 
-	item := queueStore.JoinQueue(service)
+	item, err := queueStore.JoinQueue(service)
+
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
 
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
@@ -134,4 +141,3 @@ func CompleteService(c *gin.Context) {
 		"item":    item,
 	})
 }
-

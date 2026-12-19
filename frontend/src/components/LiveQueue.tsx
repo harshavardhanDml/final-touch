@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from 'react'
 import {
   Users,
@@ -7,6 +6,9 @@ import {
   UserPlus,
   Loader2,
   AlertCircle,
+  Store,
+  Coffee,
+  Lock,
 } from 'lucide-react'
 
 import {
@@ -16,9 +18,15 @@ import {
 
 import type { QueueResponse } from '../api/queue'
 
+import { getSalonStatus } from '../api/salon'
+import type { SalonStatus } from '../api/salon'
+
 function LiveQueue() {
   const [queueData, setQueueData] =
     useState<QueueResponse | null>(null)
+
+  const [salonStatus, setSalonStatus] =
+    useState<SalonStatus | null>(null)
 
   const [joinedToken, setJoinedToken] =
     useState<number | null>(null)
@@ -29,17 +37,22 @@ function LiveQueue() {
   const [joinError, setJoinError] = useState('')
 
   const requestVersion = useRef(0)
+  const joinLock = useRef(false)
 
-  // Retrieve queue from backend
+  // Retrieve queue and salon status from backend
   async function refreshQueue() {
     const version = ++requestVersion.current
 
     try {
-      const data = await getQueue()
+      const [data, status] = await Promise.all([
+        getQueue(),
+        getSalonStatus(),
+      ])
 
       if (version !== requestVersion.current) return
 
       setQueueData(data)
+      setSalonStatus(status)
       setError('')
     } catch (err) {
       if (version !== requestVersion.current) return
@@ -47,7 +60,7 @@ function LiveQueue() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Unable to load the queue'
+          : 'Unable to load queue or salon status'
       )
     } finally {
       if (version === requestVersion.current) {
@@ -56,24 +69,28 @@ function LiveQueue() {
     }
   }
 
-  // Load queue and refresh every 5 seconds
+  // Automatically refresh every 5 seconds
   useEffect(() => {
-  const versionRef = requestVersion
+    const versionRef = requestVersion
 
-  const initialRequest = window.setTimeout(() => {
-    void refreshQueue()
-  }, 0)
+    const initialRequest = window.setTimeout(() => {
+      if (!joinLock.current) {
+        void refreshQueue()
+      }
+    }, 0)
 
-  const interval = window.setInterval(() => {
-    void refreshQueue()
-  }, 5000)
+    const interval = window.setInterval(() => {
+      if (!joinLock.current) {
+        void refreshQueue()
+      }
+    }, 5000)
 
-  return () => {
-    window.clearTimeout(initialRequest)
-    window.clearInterval(interval)
-    versionRef.current++
-  }
-}, [])
+    return () => {
+      window.clearTimeout(initialRequest)
+      window.clearInterval(interval)
+      versionRef.current++
+    }
+  }, [])
 
   const queue = (queueData?.queue ?? []).filter(
     (customer) => customer.status !== 'Completed'
@@ -90,17 +107,29 @@ function LiveQueue() {
   const serviceCompleted =
     joinedCustomer?.status === 'Completed'
 
+  const alreadyJoined =
+    joinedToken !== null && !serviceCompleted
+
+  const isSalonOpen =
+    salonStatus === 'Open' && !error && !loading
+
   function formatToken(token: number) {
     return `#${String(token).padStart(2, '0')}`
   }
 
   // Join queue through backend
   async function handleJoinQueue() {
-    if (joining) return
-
-    if (joinedToken !== null && !serviceCompleted) {
+    if (
+      joinLock.current ||
+      joining ||
+      alreadyJoined ||
+      !isSalonOpen
+    ) {
       return
     }
+
+    joinLock.current = true
+    requestVersion.current++
 
     setJoining(true)
     setJoinError('')
@@ -118,10 +147,23 @@ function LiveQueue() {
           ? err.message
           : 'Unable to join the queue'
       )
+
+      await refreshQueue()
     } finally {
+      joinLock.current = false
       setJoining(false)
     }
   }
+
+  // Determine availability appearance
+  const statusColor =
+    error || salonStatus === null
+      ? 'text-gray-400'
+      : salonStatus === 'Open'
+        ? 'text-green-400'
+        : salonStatus === 'On Break'
+          ? 'text-yellow-400'
+          : 'text-red-400'
 
   return (
     <section
@@ -132,6 +174,7 @@ function LiveQueue() {
 
         {/* Section heading */}
         <div className="mb-12 text-center">
+
           <p className="mb-4 text-xs uppercase tracking-[0.35em] text-brand-gold">
             Your time matters
           </p>
@@ -143,10 +186,72 @@ function LiveQueue() {
           <p className="mt-4 text-gray-400">
             Know your waiting time before you arrive.
           </p>
+
+        </div>
+
+        {/* Salon availability */}
+        <div className="mb-6 rounded-xl border border-white/10 bg-brand-surface p-5">
+
+          <div className="flex items-center justify-between gap-4">
+
+            <div className="flex items-center gap-3">
+
+              <Store
+                size={24}
+                className="text-brand-gold"
+              />
+
+              <span className="font-semibold">
+                Salon Status
+              </span>
+
+            </div>
+
+            <span
+              className={`flex items-center gap-2 font-medium ${statusColor}`}
+            >
+
+              {loading || error || salonStatus === null ? (
+                <span className="h-2.5 w-2.5 rounded-full bg-gray-500" />
+              ) : salonStatus === 'Open' ? (
+                <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-green-400" />
+              ) : salonStatus === 'On Break' ? (
+                <Coffee size={18} />
+              ) : (
+                <Lock size={18} />
+              )}
+
+              {loading
+                ? 'Checking...'
+                : error || salonStatus === null
+                  ? 'Unavailable'
+                  : salonStatus === 'Open'
+                    ? 'Open Now'
+                    : salonStatus}
+
+            </span>
+
+          </div>
+
+          <p className="mt-3 text-sm text-gray-400">
+
+            {loading
+              ? 'Checking salon availability...'
+              : error || salonStatus === null
+                ? 'Unable to confirm current salon availability.'
+                : salonStatus === 'Open'
+                  ? 'The salon is accepting customers.'
+                  : salonStatus === 'On Break'
+                    ? 'The barber is currently taking a break. Please check back shortly.'
+                    : 'The salon is currently closed.'}
+
+          </p>
+
         </div>
 
         {/* API connection status */}
         <div className="mb-6 flex items-center justify-between rounded-xl border border-white/10 bg-brand-surface p-5">
+
           <span className="font-semibold">
             Queue Connection
           </span>
@@ -160,6 +265,7 @@ function LiveQueue() {
                   : 'text-green-400'
             }`}
           >
+
             <span
               className={`h-2.5 w-2.5 rounded-full ${
                 loading
@@ -175,7 +281,9 @@ function LiveQueue() {
               : error
                 ? 'Disconnected'
                 : 'Live'}
+
           </span>
+
         </div>
 
         {/* Loading state */}
@@ -184,11 +292,14 @@ function LiveQueue() {
             role="status"
             className="flex items-center justify-center gap-3 py-12 text-brand-gold"
           >
+
             <Loader2
               className="animate-spin"
               size={24}
             />
+
             Loading live queue...
+
           </div>
         )}
 
@@ -198,6 +309,7 @@ function LiveQueue() {
             role="alert"
             className="mb-6 rounded-xl border border-red-500/20 bg-red-500/10 p-5"
           >
+
             <div className="flex items-center gap-3 text-red-400">
               <AlertCircle size={20} />
               {error}
@@ -211,20 +323,24 @@ function LiveQueue() {
 
             <button
               type="button"
+              disabled={joining}
               onClick={() => void refreshQueue()}
-              className="mt-4 rounded-lg bg-brand-gold px-4 py-2 text-sm font-semibold text-brand-dark"
+              className="mt-4 rounded-lg bg-brand-gold px-4 py-2 text-sm font-semibold text-brand-dark disabled:opacity-50"
             >
               Try Again
             </button>
+
           </div>
         )}
 
         {queueData && (
           <>
+
             {/* Queue statistics */}
             <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
 
               <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
+
                 <Users
                   className="mx-auto mb-4 text-brand-gold"
                   size={28}
@@ -237,24 +353,30 @@ function LiveQueue() {
                 <p className="mt-2 text-sm text-gray-400">
                   Customers Waiting
                 </p>
+
               </div>
 
               <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
+
                 <Clock
                   className="mx-auto mb-4 text-brand-gold"
                   size={28}
                 />
 
                 <h3 className="text-3xl font-bold text-brand-gold">
-                  {estimatedWait} min
+                  {isSalonOpen
+                    ? `${estimatedWait} min`
+                    : '—'}
                 </h3>
 
                 <p className="mt-2 text-sm text-gray-400">
                   Estimated Wait for New Arrival
                 </p>
+
               </div>
 
               <div className="rounded-xl border border-white/10 bg-brand-surface p-6 text-center">
+
                 <Scissors
                   className="mx-auto mb-4 text-brand-gold"
                   size={28}
@@ -269,6 +391,7 @@ function LiveQueue() {
                 <p className="mt-2 text-sm text-gray-400">
                   Now Serving
                 </p>
+
               </div>
 
             </div>
@@ -282,6 +405,7 @@ function LiveQueue() {
 
               {queue.length === 0 ? (
                 <div className="py-8 text-center">
+
                   <Scissors
                     className="mx-auto mb-4 text-brand-gold"
                     size={32}
@@ -292,8 +416,11 @@ function LiveQueue() {
                   </p>
 
                   <p className="mt-2 text-sm text-gray-400">
-                    Be the first to join!
+                    {isSalonOpen
+                      ? 'Be the first to join!'
+                      : 'The salon is not accepting new customers right now.'}
                   </p>
+
                 </div>
               ) : (
                 <div className="divide-y divide-white/10">
@@ -303,6 +430,7 @@ function LiveQueue() {
                       key={customer.token}
                       className="flex items-center justify-between gap-3 py-5"
                     >
+
                       <div className="flex items-center gap-4">
 
                         <div className="rounded-lg bg-brand-gold/10 px-4 py-3 font-bold text-brand-gold">
@@ -310,6 +438,7 @@ function LiveQueue() {
                         </div>
 
                         <div>
+
                           <h4 className="font-medium">
                             {customer.service}
                           </h4>
@@ -320,6 +449,7 @@ function LiveQueue() {
                               ? ' · Your token'
                               : ''}
                           </p>
+
                         </div>
 
                       </div>
@@ -333,6 +463,7 @@ function LiveQueue() {
                       >
                         {customer.status}
                       </span>
+
                     </div>
                   ))}
 
@@ -341,33 +472,50 @@ function LiveQueue() {
 
             </div>
 
-            {/* Join queue button */}
+            {/* Join Queue button */}
             <button
               type="button"
               onClick={handleJoinQueue}
               disabled={
                 joining ||
-                Boolean(error) ||
-                (joinedToken !== null && !serviceCompleted)
+                !isSalonOpen ||
+                alreadyJoined
               }
               className="mt-6 flex w-full items-center justify-center gap-3 rounded-xl bg-brand-gold px-6 py-4 font-semibold text-brand-dark transition hover:bg-brand-ivory disabled:cursor-not-allowed disabled:opacity-60"
             >
+
               {joining ? (
                 <Loader2
                   className="animate-spin"
                   size={20}
                 />
+              ) : alreadyJoined ? (
+                <Users size={20} />
+              ) : error || salonStatus === null || salonStatus === 'Closed' ? (
+                <Lock size={20} />
+              ) : salonStatus === 'On Break' ? (
+                <Coffee size={20} />
               ) : (
                 <UserPlus size={20} />
               )}
 
               {joining
                 ? 'Joining Queue...'
-                : joinedToken !== null && !serviceCompleted
-                  ? `Queue Joined — ${formatToken(joinedToken)}`
-                  : 'Join the Queue'}
+                : alreadyJoined
+                  ? `Queue Joined — ${formatToken(joinedToken!)}`
+                  : loading
+                    ? 'Checking availability...'
+                    : error || salonStatus === null
+                      ? 'Salon availability unknown'
+                      : salonStatus === 'Closed'
+                        ? 'Salon is Closed'
+                        : salonStatus === 'On Break'
+                          ? 'Salon is On Break'
+                          : 'Join the Queue'}
+
             </button>
 
+            {/* Join error */}
             {joinError && (
               <p
                 role="alert"
@@ -377,6 +525,7 @@ function LiveQueue() {
               </p>
             )}
 
+            {/* Customer token notification */}
             {joinedToken !== null && (
               <p
                 role="status"
@@ -389,11 +538,12 @@ function LiveQueue() {
                     : `You have joined the queue. Your token is ${formatToken(joinedToken)}.`}
               </p>
             )}
+
           </>
         )}
 
         <p className="mt-6 text-center text-xs text-gray-500">
-          Queue refreshes every 5 seconds.
+          Queue and salon status refresh every 5 seconds.
           Estimated waiting times may vary.
         </p>
 
