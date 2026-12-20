@@ -51,8 +51,9 @@ func main() {
 	router.POST("/api/queue/join", handlers.JoinQueue)
 	router.PATCH("/api/queue/:token/start", handlers.StartService)
 	router.PATCH("/api/queue/:token/complete", handlers.CompleteService)
-	router.PATCH("/api/queue/:token/cancel", handlers.CancelQueue)
 
+	router.PATCH("/api/queue/:token/cancel", handlers.CancelQueue)
+	router.PATCH("/api/queue/:token/finish-and-start-next", handlers.FinishAndStartNext)
 	if err := router.Run("127.0.0.1:8080"); err != nil {
 		log.Fatal(err)
 	}

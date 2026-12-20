@@ -99,3 +99,25 @@ export function cancelQueue(
     }
   )
 }
+interface FinishAndStartNextResponse {
+  success: boolean
+  message: string
+  completed: QueueItem
+  started: QueueItem
+}
+
+export function finishAndStartNext(
+  currentToken: number,
+  nextToken: number
+): Promise<FinishAndStartNextResponse> {
+  return request<FinishAndStartNextResponse>(
+    `/api/queue/${currentToken}/finish-and-start-next`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ nextToken }),
+    }
+  )
+}
