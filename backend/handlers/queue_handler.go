@@ -224,3 +224,51 @@ func CancelQueue(c *gin.Context) {
 		"message": "Queue registration cancelled successfully",
 	})
 }
+
+type FinishAndStartNextRequest struct {
+	NextToken int `json:"nextToken" binding:"required,gt=0"`
+}
+
+func FinishAndStartNext(c *gin.Context) {
+	currentToken, valid := parseQueueToken(c)
+
+	if !valid {
+		return
+	}
+
+	var request FinishAndStartNextRequest
+
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "A valid next token is required",
+		})
+		return
+	}
+
+	if currentToken == request.NextToken {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "Current and next tokens must be different",
+		})
+		return
+	}
+
+	completed, started, err := queueStore.FinishAndStartNext(
+		c.Request.Context(),
+		currentToken,
+		request.NextToken,
+	)
+
+	if err != nil {
+		writeQueueError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success":   true,
+		"message":   "Service completed and next service started",
+		"completed": completed,
+		"started":   started,
+	})
+}

@@ -20,6 +20,7 @@ import {
   joinQueue,
   startService as startServiceApi,
   completeService as completeServiceApi,
+finishAndStartNext as finishAndStartNextApi,
 } from '../api/queue'
 
 import type { QueueResponse } from '../api/queue'
@@ -235,7 +236,23 @@ function BarberDashboard() {
 
     await runAction(() => completeServiceApi(token))
   }
+// Complete current service and start the next customer
+async function finishAndStartNext(
+  currentToken: number,
+  nextToken: number
+) {
+  if (
+    salonStatus !== 'Open' ||
+    currentCustomer?.token !== currentToken ||
+    nextCustomer?.token !== nextToken
+  ) {
+    return
+  }
 
+  await runAction(() =>
+    finishAndStartNextApi(currentToken, nextToken)
+  )
+}
   const stats = [
     {
       label: 'Waiting Customers',
@@ -596,20 +613,50 @@ function BarberDashboard() {
                     </p>
 
                   </div>
-                </div>
+                </div>{customer.status === 'Serving' ? (
+  <div className="flex flex-col gap-3">
 
-                {customer.status === 'Serving' ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      completeService(customer.token)
-                    }
-                    disabled={actionsDisabled}
-                    className="rounded-lg bg-green-500/15 px-5 py-3 text-sm font-semibold text-green-400 hover:bg-green-500/25 disabled:opacity-40"
-                  >
-                    Complete
-                  </button>
-                ) : (
+    {nextCustomer && salonStatus === 'Open' && (
+      <>
+        <p className="text-xs text-gray-400">
+          Next: {formatToken(nextCustomer.token)}
+          {' — '}
+          {nextCustomer.service}
+        </p>
+
+        <button
+          type="button"
+          onClick={() =>
+            finishAndStartNext(
+              customer.token,
+              nextCustomer.token
+            )
+          }
+          disabled={actionsDisabled}
+          className="rounded-lg bg-brand-gold px-5 py-3 text-sm font-semibold text-brand-dark transition hover:bg-brand-ivory disabled:opacity-40"
+        >
+          Finish & Start Next
+        </button>
+
+        <p className="text-xs text-gray-400">
+          Use only when the next customer is ready.
+        </p>
+      </>
+    )}
+
+    <button
+      type="button"
+      onClick={() =>
+        completeService(customer.token)
+      }
+      disabled={actionsDisabled}
+      className="rounded-lg bg-green-500/15 px-5 py-3 text-sm font-semibold text-green-400 hover:bg-green-500/25 disabled:opacity-40"
+    >
+      Complete Service Only
+    </button>
+
+  </div>
+) : (
                   <button
                     type="button"
                     onClick={() =>
