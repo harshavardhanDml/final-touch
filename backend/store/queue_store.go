@@ -59,26 +59,32 @@ func scanQueueItem(row pgx.Row) (models.QueueItem, error) {
 func (q *QueueStore) beginMutation(
 	ctx context.Context,
 ) (pgx.Tx, models.SalonStatus, error) {
+
 	tx, err := q.pool.Begin(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 
-	var status string
-
-	err = tx.QueryRow(ctx, `
-		SELECT status
-		FROM salon_state
-		WHERE id = 1
-		FOR UPDATE
-	`).Scan(&status)
+	manualStatus, schedule, err := scanSalonSchedule(
+		tx.QueryRow(ctx, `
+			SELECT `+salonScheduleColumns+`
+			FROM salon_state
+			WHERE id = 1
+			FOR UPDATE
+		`),
+	)
 
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, "", err
 	}
 
-	return tx, models.SalonStatus(status), nil
+	status := schedule.EffectiveStatus(
+		manualStatus,
+		time.Now(),
+	)
+
+	return tx, status, nil
 }
 
 // Hash a private cancellation key
@@ -91,18 +97,28 @@ func hashCancellationKey(key string) string {
 func (q *QueueStore) GetSalonStatus(
 	ctx context.Context,
 ) (models.SalonStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+
+	ctx, cancel := context.WithTimeout(
+		ctx, 5*time.Second,
+	)
 	defer cancel()
 
-	var status string
+	manualStatus, schedule, err := scanSalonSchedule(
+		q.pool.QueryRow(ctx, `
+			SELECT `+salonScheduleColumns+`
+			FROM salon_state
+			WHERE id = 1
+		`),
+	)
 
-	err := q.pool.QueryRow(ctx, `
-		SELECT status
-		FROM salon_state
-		WHERE id = 1
-	`).Scan(&status)
+	if err != nil {
+		return "", err
+	}
 
-	return models.SalonStatus(status), err
+	return schedule.EffectiveStatus(
+		manualStatus,
+		time.Now(),
+	), nil
 }
 
 // Update salon availability
@@ -119,7 +135,9 @@ func (q *QueueStore) SetSalonStatus(
 
 	result, err := q.pool.Exec(ctx, `
 		UPDATE salon_state
-		SET status = $1, updated_at = NOW()
+		SET status = $1,
+    manual_override = schedule_enabled,
+    updated_at = NOW()
 		WHERE id = 1
 	`, string(status))
 

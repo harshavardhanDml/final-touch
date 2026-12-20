@@ -45,7 +45,10 @@ func main() {
 	router.GET("/api/services", handlers.GetServices)
 	router.GET("/api/salon/status", handlers.GetSalonStatus)
 	router.PATCH("/api/salon/status", handlers.UpdateSalonStatus)
-
+	// Salon scheduling API
+	router.GET("/api/salon/schedule", handlers.GetSalonSchedule)
+	router.PUT("/api/salon/schedule", handlers.UpdateSalonSchedule)
+	router.PATCH("/api/salon/schedule/resume", handlers.ResumeSalonSchedule)
 	// Queue API
 	router.GET("/api/queue", handlers.GetQueue)
 	router.POST("/api/queue/join", handlers.JoinQueue)
