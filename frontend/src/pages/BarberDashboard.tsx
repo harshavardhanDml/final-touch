@@ -28,11 +28,21 @@ import type { QueueResponse } from '../api/queue'
 import {
   getSalonStatus,
   updateSalonStatus,
+  getSalonSchedule,
+  updateSalonSchedule,
+  resumeSalonSchedule,
 } from '../api/salon'
 
-import type { SalonStatus } from '../api/salon'
+import type {
+  SalonStatus,
+  SalonSchedule,
+} from '../api/salon'
+
+import ScheduleSettings from '../components/ScheduleSettings'
 
 function BarberDashboard() {
+  const [schedule, setSchedule] =
+  useState<SalonSchedule | null>(null)
   const [salonStatus, setSalonStatus] =
     useState<SalonStatus | null>(null)
 
@@ -57,15 +67,17 @@ function BarberDashboard() {
     const version = ++requestVersion.current
 
     try {
-      const [data, status] = await Promise.all([
-        getQueue(),
-        getSalonStatus(),
-      ])
+      const [data, status, scheduleData] = await Promise.all([
+  getQueue(),
+  getSalonStatus(),
+  getSalonSchedule(),
+])
 
       if (version !== requestVersion.current) return
 
       setQueueData(data)
       setSalonStatus(status)
+      setSchedule(scheduleData)
       setError('')
     } catch (err) {
       if (version !== requestVersion.current) return
@@ -165,42 +177,59 @@ function BarberDashboard() {
 
   // Execute backend actions safely
   async function runAction(
-    action: () => Promise<{ message?: string }>
-  ) {
-    if (actionLock.current || error || !queueData) return
+  action: () => Promise<{ message?: string }>
+): Promise<boolean> {
 
-    actionLock.current = true
-    requestVersion.current++
-
-    setBusy(true)
-    setActionError('')
-    setMessage('')
-
-    try {
-      const response = await action()
-
-      setMessage(
-        response.message ?? 'Updated successfully'
-      )
-
-      await refreshQueue()
-    } catch (err) {
-      setActionError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to complete action'
-      )
-
-      await refreshQueue()
-    } finally {
-      actionLock.current = false
-      setBusy(false)
-    }
+  if (actionLock.current || error || !queueData) {
+    return false
   }
+
+  actionLock.current = true
+  requestVersion.current++
+
+  setBusy(true)
+  setActionError('')
+  setMessage('')
+
+  try {
+    const response = await action()
+
+    setMessage(
+      response.message ?? 'Updated successfully'
+    )
+
+    await refreshQueue()
+
+    return true
+
+  } catch (err) {
+
+    setActionError(
+      err instanceof Error
+        ? err.message
+        : 'Unable to complete action'
+    )
+
+    await refreshQueue()
+
+    return false
+
+  } finally {
+
+    actionLock.current = false
+    setBusy(false)
+
+  }
+}
 
   // Update salon availability through Go backend
   async function changeSalonStatus(status: SalonStatus) {
-    if (status === salonStatus) return
+    if (
+  status === salonStatus &&
+  (!schedule?.scheduleEnabled || schedule.manualOverride)
+) {
+  return
+}
 
     await runAction(() => updateSalonStatus(status))
   }
@@ -487,6 +516,18 @@ async function finishAndStartNext(
           </p>
 
         </div>
+        {schedule && (
+  <ScheduleSettings
+    schedule={schedule}
+    disabled={actionsDisabled}
+    onSave={(settings) =>
+      runAction(() => updateSalonSchedule(settings))
+    }
+    onResume={() =>
+      runAction(() => resumeSalonSchedule())
+    }
+  />
+)}
 
         {/* Walk-in customers */}
         <div className="mb-8 rounded-2xl border border-white/10 bg-brand-surface p-6">
