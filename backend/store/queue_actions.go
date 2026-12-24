@@ -10,11 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Start serving the first waiting customer
+// Start serving the next eligible customer
 func (q *QueueStore) StartService(
 	ctx context.Context,
 	token int,
 ) (models.QueueItem, error) {
+
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -24,21 +25,23 @@ func (q *QueueStore) StartService(
 	}
 	defer tx.Rollback(ctx)
 
+	// Check salon availability
 	if status != models.StatusOpen {
 		return models.QueueItem{},
 			conflict("cannot start service: salon is currently " +
 				string(status))
 	}
 
+	// Check whether another customer is being served
 	var serving bool
 
 	err = tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM queue_entries
-			WHERE status = 'Serving'
-		)
-	`).Scan(&serving)
+        SELECT EXISTS (
+            SELECT 1
+            FROM queue_entries
+            WHERE status = 'Serving'
+        )
+    `).Scan(&serving)
 
 	if err != nil {
 		return models.QueueItem{}, err
@@ -49,20 +52,8 @@ func (q *QueueStore) StartService(
 			conflict("another customer is already being served")
 	}
 
-	var firstToken int
-
-	err = tx.QueryRow(ctx, `
-		SELECT token
-		FROM queue_entries
-		WHERE status = 'Waiting'
-		ORDER BY token
-		LIMIT 1
-	`).Scan(&firstToken)
-
-	if errors.Is(err, pgx.ErrNoRows) {
-		return models.QueueItem{},
-			conflict("no waiting customer found")
-	}
+	// Check appointment priority and walk-in availability
+	firstToken, err := nextWaitingToken(ctx, tx)
 
 	if err != nil {
 		return models.QueueItem{}, err
@@ -70,23 +61,30 @@ func (q *QueueStore) StartService(
 
 	if firstToken != token {
 		return models.QueueItem{},
-			conflict("only the first waiting customer can be served")
+			conflict("another customer has priority")
 	}
 
+	// Start customer service
 	item, err := scanQueueItem(
 		tx.QueryRow(ctx, `
-			UPDATE queue_entries
-			SET status = 'Serving',
-				started_at = NOW()
-			WHERE token = $1
-			  AND status = 'Waiting'
-			RETURNING `+queueColumns, token),
+            UPDATE queue_entries
+            SET status = 'Serving',
+                started_at = NOW()
+            WHERE token = $1
+              AND status = 'Waiting'
+            RETURNING `+queueColumns, token),
 	)
 
 	if err != nil {
 		return models.QueueItem{}, err
 	}
 
+	// Synchronize appointment status
+	if err := syncAppointmentStatus(ctx, tx, item); err != nil {
+		return models.QueueItem{}, err
+	}
+
+	// Save both changes together
 	if err := tx.Commit(ctx); err != nil {
 		return models.QueueItem{}, err
 	}
@@ -99,6 +97,7 @@ func (q *QueueStore) CompleteService(
 	ctx context.Context,
 	token int,
 ) (models.QueueItem, error) {
+
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -108,14 +107,15 @@ func (q *QueueStore) CompleteService(
 	}
 	defer tx.Rollback(ctx)
 
+	// Complete the current customer service
 	item, err := scanQueueItem(
 		tx.QueryRow(ctx, `
-			UPDATE queue_entries
-			SET status = 'Completed',
-				completed_at = NOW()
-			WHERE token = $1
-			  AND status = 'Serving'
-			RETURNING `+queueColumns, token),
+            UPDATE queue_entries
+            SET status = 'Completed',
+                completed_at = NOW()
+            WHERE token = $1
+              AND status = 'Serving'
+            RETURNING `+queueColumns, token),
 	)
 
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -127,6 +127,12 @@ func (q *QueueStore) CompleteService(
 		return models.QueueItem{}, err
 	}
 
+	// Synchronize appointment status
+	if err := syncAppointmentStatus(ctx, tx, item); err != nil {
+		return models.QueueItem{}, err
+	}
+
+	// Save both changes together
 	if err := tx.Commit(ctx); err != nil {
 		return models.QueueItem{}, err
 	}
@@ -197,4 +203,76 @@ func (q *QueueStore) CancelQueue(
 	}
 
 	return tx.Commit(ctx)
+}
+
+// Synchronize appointment status with live queue
+func syncAppointmentStatus(
+	ctx context.Context,
+	tx pgx.Tx,
+	item models.QueueItem,
+) error {
+
+	var currentStatus string
+
+	err := tx.QueryRow(ctx, `
+        SELECT status
+        FROM appointments
+        WHERE queue_token = $1
+        FOR UPDATE
+    `, item.Token).Scan(&currentStatus)
+
+	// Walk-in customers have no appointment
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	// Verify valid appointment transitions
+	switch item.Status {
+	case "Serving":
+		if currentStatus != "CheckedIn" {
+			return conflict(
+				"appointment is not checked in",
+			)
+		}
+
+	case "Completed":
+		if currentStatus != "Serving" {
+			return conflict(
+				"appointment is not being served",
+			)
+		}
+
+	default:
+		return conflict(
+			"invalid appointment status transition",
+		)
+	}
+
+	result, err := tx.Exec(ctx, `
+        UPDATE appointments
+        SET status = $2,
+            updated_at = NOW()
+        WHERE queue_token = $1
+          AND status = $3
+    `,
+		item.Token,
+		string(item.Status),
+		currentStatus,
+	)
+
+	if err != nil {
+		return err
+	}
+
+	if result.RowsAffected() != 1 {
+		return conflict(
+			"unable to update appointment status",
+		)
+	}
+
+	return nil
 }

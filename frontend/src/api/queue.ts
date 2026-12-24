@@ -14,8 +14,8 @@ export interface QueueResponse {
   waitingCount: number
   estimatedWait: number
   nowServing: number
+  nextToken: number | null
 }
-
 interface QueueActionResponse {
   success: boolean
   message: string

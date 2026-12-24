@@ -1,8 +1,8 @@
+import BarberAppointments from '../components/BarberAppointments'
 import { useEffect, useRef, useState } from 'react'
 import {
   Scissors,
   Users,
-  CalendarDays,
   CheckCircle,
   Wallet,
   UserPlus,
@@ -168,8 +168,10 @@ function BarberDashboard() {
   )
 
   const nextCustomer = queue.find(
-    (customer) => customer.status === 'Waiting'
-  )
+  (customer) =>
+    customer.status === 'Waiting' &&
+    customer.token === queueData?.nextToken
+)
 
   function formatToken(token: number) {
     return `#${String(token).padStart(2, '0')}`
@@ -723,19 +725,7 @@ async function finishAndStartNext(
         </div>
 
         {/* Appointment bookings */}
-        <div className="rounded-2xl border border-white/10 bg-brand-surface p-6">
-
-          <h3 className="flex items-center gap-3 text-xl font-semibold">
-            <CalendarDays className="text-brand-gold" />
-            Appointment Bookings
-          </h3>
-
-          <p className="mt-4 text-sm text-gray-400">
-            Customer appointments will appear here
-            after booking API integration.
-          </p>
-
-        </div>
+<BarberAppointments />
 
         <p className="mt-8 text-center text-xs text-gray-500">
           FINAL TOUCH · Live Queue · Updates every 5 seconds

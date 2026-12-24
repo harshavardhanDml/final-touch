@@ -155,33 +155,69 @@ func (q *QueueStore) SetSalonStatus(
 // Retrieve current queue and completed services
 func (q *QueueStore) GetQueue(
 	ctx context.Context,
-) ([]models.QueueItem, error) {
+) ([]models.QueueItem, *int, error) {
+
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	rows, err := q.pool.Query(ctx, `
-		SELECT `+queueColumns+`
-		FROM queue_entries
-		WHERE status <> 'Cancelled'
-		ORDER BY token
-	`)
+	// Read queue and priority from the same database snapshot
+	tx, err := q.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+        SELECT `+queueColumns+`
+        FROM queue_entries
+        WHERE status <> 'Cancelled'
+        ORDER BY token
+    `)
+
+	if err != nil {
+		return nil, nil, err
+	}
+
 	defer rows.Close()
 
 	items := make([]models.QueueItem, 0)
 
 	for rows.Next() {
 		item, err := scanQueueItem(rows)
+
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		items = append(items, item)
 	}
 
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	rows.Close()
+
+	// Calculate the next eligible customer
+	token, err := nextWaitingToken(ctx, tx)
+
+	if err != nil {
+		var queueConflict *QueueConflictError
+
+		if errors.As(err, &queueConflict) {
+			// No eligible customer at this moment
+			return items, nil, nil
+		}
+
+		return nil, nil, err
+	}
+
+	return items, &token, nil
 }
 
 // Join the permanent queue

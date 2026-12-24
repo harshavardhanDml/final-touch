@@ -63,7 +63,7 @@ func parseQueueToken(c *gin.Context) (int, bool) {
 
 // Retrieve current queue
 func GetQueue(c *gin.Context) {
-	items, err := queueStore.GetQueue(c.Request.Context())
+	items, nextToken, err := queueStore.GetQueue(c.Request.Context())
 
 	if err != nil {
 		writeQueueError(c, err)
@@ -92,6 +92,7 @@ func GetQueue(c *gin.Context) {
 		"waitingCount":  waitingCount,
 		"estimatedWait": estimatedWait,
 		"nowServing":    nowServing,
+		"nextToken":     nextToken,
 	})
 }
 
