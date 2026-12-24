@@ -49,6 +49,14 @@ func main() {
 	router.GET("/api/salon/schedule", handlers.GetSalonSchedule)
 	router.PUT("/api/salon/schedule", handlers.UpdateSalonSchedule)
 	router.PATCH("/api/salon/schedule/resume", handlers.ResumeSalonSchedule)
+	// Appointment API
+	router.GET("/api/appointments/slots", handlers.GetAppointmentSlots)
+	router.POST("/api/appointments", handlers.CreateAppointment)
+	router.POST("/api/appointments/:id/status", handlers.GetAppointmentStatus)
+	router.PATCH("/api/appointments/:id/cancel", handlers.CancelAppointment)
+	router.PATCH("/api/appointments/:id/check-in", handlers.CheckInAppointment)
+	// Barber appointment management
+	router.GET("/api/barber/appointments", handlers.GetBarberAppointments)
 	// Queue API
 	router.GET("/api/queue", handlers.GetQueue)
 	router.POST("/api/queue/join", handlers.JoinQueue)
@@ -57,7 +65,7 @@ func main() {
 
 	router.PATCH("/api/queue/:token/cancel", handlers.CancelQueue)
 	router.PATCH("/api/queue/:token/finish-and-start-next", handlers.FinishAndStartNext)
-	if err := router.Run("127.0.0.1:8080"); err != nil {
+	if err := serveWithNoShows(router, pool); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -32,22 +32,8 @@ func (q *QueueStore) FinishAndStartNext(
 		return empty, empty,
 			conflict("salon must be open to start the next service")
 	}
-
-	// Verify the next waiting customer
-	var firstToken int
-
-	err = tx.QueryRow(ctx, `
-		SELECT token
-		FROM queue_entries
-		WHERE status = 'Waiting'
-		ORDER BY token
-		LIMIT 1
-	`).Scan(&firstToken)
-
-	if errors.Is(err, pgx.ErrNoRows) {
-		return empty, empty,
-			conflict("no waiting customer found")
-	}
+	// Verify appointment priority and walk-in availability
+	firstToken, err := nextWaitingToken(ctx, tx)
 
 	if err != nil {
 		return empty, empty, err
@@ -94,7 +80,19 @@ func (q *QueueStore) FinishAndStartNext(
 	if err != nil {
 		return empty, empty, err
 	}
+	// Complete previous appointment
+	if err := syncAppointmentStatus(
+		ctx, tx, completed,
+	); err != nil {
+		return empty, empty, err
+	}
 
+	// Start next appointment
+	if err := syncAppointmentStatus(
+		ctx, tx, started,
+	); err != nil {
+		return empty, empty, err
+	}
 	// Save both operations together
 	if err := tx.Commit(ctx); err != nil {
 		return empty, empty, err
